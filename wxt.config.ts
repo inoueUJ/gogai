@@ -8,6 +8,7 @@ export default defineConfig({
     description: '閲覧履歴から、今日の自分向けニュースを新しいタブに出す。',
     permissions: [
       'history', // 履歴を読む
+      'storage', // API キーを保存する
     ],
   },
 });
