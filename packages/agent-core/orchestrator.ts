@@ -3,6 +3,13 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { buildHistoryDigest, slugifyUrl } from './history-digest';
 import { OUTPUT_PATH, buildKickoffMessage } from './prompt';
 import { DEFAULTS } from './schemas';
+import {
+  DEFAULT_BLOCKED_SITES,
+  isAllowedUrl,
+  isBlocked,
+  isPrivateAddress,
+  normalizeBlockList,
+} from './site-filter';
 import { STORAGE_KEYS, ensureAgent, ensureEnvironment, type HomepageModel } from './setup';
 import type {
   BrowserBridge,
@@ -35,6 +42,11 @@ export interface RunOptions {
   bridge: BrowserBridge;
   store: KVStore;
   userSystemPrompt?: string;
+  /**
+   * 道具が決して読まないサイト。関数で渡すと、道具が呼ばれるたびに読み直す。
+   * 作っている途中で一覧を保存し直しても、残りの道具に効く。
+   */
+  blockedSites?: string[] | (() => Promise<string[]>);
   model?: HomepageModel;
   callbacks?: RunCallbacks;
   now?: Date;
@@ -77,13 +89,24 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
   /** 道具を動かす。失敗しても投げず、「失敗した」という結果にして返す。 */
   const runTool = async (event: CustomToolUse): Promise<{ is_error?: true; text: string }> => {
     try {
+      const blockedSites = normalizeBlockList(
+        (typeof opts.blockedSites === 'function' ? await opts.blockedSites() : opts.blockedSites) ??
+          DEFAULT_BLOCKED_SITES,
+      );
       let result: GetHistoryResult | GetPageHtmlResult;
       switch (event.name) {
         case 'getHistory':
-          result = await runGetHistory(event, bridge, emit);
+          result = await runGetHistory(event, bridge, emit, blockedSites);
           break;
         case 'getPageHtml':
-          result = await runGetPageHtml(event, { client, bridge, sessionId, rememberUpload, emit });
+          result = await runGetPageHtml(event, {
+            client,
+            bridge,
+            sessionId,
+            rememberUpload,
+            emit,
+            blockedSites,
+          });
           break;
         default:
           throw new Error(`Unknown custom tool: ${event.name}`);
@@ -214,6 +237,7 @@ async function runGetHistory(
   event: CustomToolUse,
   bridge: BrowserBridge,
   emit: Emit,
+  blockedSites: string[],
 ): Promise<GetHistoryResult> {
   const input = event.input as { daysToAnalyze?: number; maxResults?: number };
   const daysToAnalyze = input.daysToAnalyze ?? DEFAULTS.daysToAnalyze;
@@ -221,7 +245,14 @@ async function runGetHistory(
 
   emit.phase('history', `${daysToAnalyze}d`);
   const { sites, totalSitesSeen } = await bridge.getHistory({ daysToAnalyze, maxResults });
-  const digest = buildHistoryDigest(sites, { daysToAnalyze, maxResults, totalSitesSeen });
+  // 止める場所1：履歴を渡す前に、読ませたくないサイトを取り除く。
+  const allowed = sites.filter((site) => !isBlocked(site.domain, blockedSites));
+  // 数からも引く。モデルには、そのサイトがあったことさえ伝えない。
+  const digest = buildHistoryDigest(allowed, {
+    daysToAnalyze,
+    maxResults,
+    totalSitesSeen: totalSitesSeen - (sites.length - allowed.length),
+  });
   emit.log(`history: ${digest.sites.length} of ${digest.totalSitesSeen} domains`);
   return digest;
 }
@@ -234,18 +265,42 @@ async function runGetPageHtml(
     sessionId: string;
     rememberUpload: (id: string) => Promise<void>;
     emit: Emit;
+    blockedSites: string[];
   },
 ): Promise<GetPageHtmlResult> {
   const input = event.input as { urls: string[]; loadDelayMs?: number };
   ctx.emit.phase('scraping', `${input.urls.length} pages`);
 
-  const { pages, failed } = await ctx.bridge.getPageHtml({
-    urls: input.urls,
-    loadDelayMs: input.loadDelayMs ?? DEFAULTS.loadDelayMs,
+  // 止める場所2：ページを開く前に、読ませたくない URL を断る。
+  // 見るのは、ブラウザが実際に開く URL。形のおかしい URL は、ログイン済みのブラウザに渡さない。
+  const allowed: string[] = [];
+  const blocked: GetPageHtmlResult['failed'] = [];
+  for (const url of input.urls) {
+    if (isAllowedUrl(url, ctx.blockedSites)) allowed.push(url);
+    else blocked.push({ url, reason: "blocked by the user's settings" });
+  }
+
+  // 1つも残らなければ、ブラウザに頼まない。取るためのウィンドウも開かない。
+  const { pages: loaded, failed } = allowed.length
+    ? await ctx.bridge.getPageHtml({
+        urls: allowed,
+        loadDelayMs: input.loadDelayMs ?? DEFAULTS.loadDelayMs,
+      })
+    : { pages: [], failed: [] };
+
+  // 止める場所3：ページを送る前に、もう一度確かめる。
+  // 転送されて読ませたくないサイトに着くことがある。外向きに見える名前（fritz.box や社内の名前）が、
+  // 内側のアドレスを指していることもある。読んだ中身は、送る前にここで捨てる。
+  const pages = loaded.filter((page) => {
+    const urlAllowed = !page.finalUrl || isAllowedUrl(page.finalUrl, ctx.blockedSites);
+    if (urlAllowed && !(page.ip && isPrivateAddress(page.ip))) return true;
+    blocked.push({ url: page.url, reason: "blocked by the user's settings" });
+    return false;
   });
+  if (blocked.length) ctx.emit.log(`blocked: ${blocked.length} url(s)`);
 
   const refs: PageRef[] = [];
-  const mountFailures = [...failed];
+  const mountFailures = [...blocked, ...failed];
 
   for (const page of pages) {
     try {
@@ -278,7 +333,7 @@ async function runGetPageHtml(
     }
   }
 
-  if (refs.length === 0 && mountFailures.length > 0) {
+  if (refs.length === 0 && mountFailures.length > 0 && blocked.length === 0) {
     throw new Error(
       `No pages could be mounted. Failures: ${mountFailures
         .map((f) => `${f.url} (${f.reason})`)

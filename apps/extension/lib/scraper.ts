@@ -1,5 +1,4 @@
-// 足場：ページがどのアドレスから届いたかを記録する部分は、まだ入れていない（6c で足す）。
-import type { BrowserBridge, ScrapedPage } from "@gogai/agent-core";
+import { isPrivateAddress, type BrowserBridge, type ScrapedPage } from "@gogai/agent-core";
 import sanitizeHtml from "sanitize-html";
 
 type ScrapeReport = Awaited<ReturnType<BrowserBridge["getPageHtml"]>>;
@@ -28,6 +27,19 @@ const DEFAULT_OPTIONS: Required<ScrapeOptions> = {
   extractTimeout: 20000, // 20 seconds per extraction attempt
   concurrentTabs: 3, // Process up to 3 tabs at once
 };
+
+/**
+ * The address the extension's own API requests connect to. A private one means a
+ * proxy (or similar) sits in the path, so the address a scraped page arrives from
+ * says nothing about the page's host and is not reported.
+ */
+let apiAddress: string | undefined;
+browser.webRequest.onResponseStarted.addListener(
+  (details) => {
+    apiAddress = details.ip;
+  },
+  { urls: ["https://api.anthropic.com/*"], tabId: -1 },
+);
 
 /** Keep content and links; drop scripts, styles, attributes and empty wrappers. */
 function cleanHtmlForLLM(html: string) {
@@ -112,7 +124,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 async function scrapeUrl(
   url: string,
   windowId: number,
-  opts: Required<ScrapeOptions>
+  opts: Required<ScrapeOptions>,
+  addressOf: (tabId: number) => string | undefined
 ): Promise<ScrapedPage | null> {
   let tabId: number | undefined;
   try {
@@ -201,9 +214,14 @@ async function scrapeUrl(
         .catch(() => null);
     }
 
+    // The address of the document just extracted.
+    const ip = addressOf(tabId);
+
     if (result) {
       return {
         url,
+        finalUrl: result.url,
+        ip,
         title: result.title,
         html: cleanHtmlForLLM(result.html),
       };
@@ -238,6 +256,22 @@ export async function scrapeUrls(
   // Create a separate window for scraping
   const windowId = await createScraperWindow();
 
+  // Before any tab loads: the address each tab's document was served from, last response wins.
+  // Keyed by tab and read only for the scraper's own tabs: a windowId filter matches nothing
+  // here, since these events report no windowId.
+  const addresses = new Map<number, string | undefined>();
+  const recordAddress = (details: { tabId: number; ip?: string }) => {
+    addresses.set(details.tabId, details.ip);
+  };
+  const direct = apiAddress !== undefined && !isPrivateAddress(apiAddress);
+  if (direct) {
+    browser.webRequest.onResponseStarted.addListener(recordAddress, {
+      urls: ["http://*/*", "https://*/*"],
+      types: ["main_frame"],
+    });
+  }
+  const addressOf = (tabId: number) => addresses.get(tabId);
+
   try {
     // Keep up to `concurrentTabs` pages loading at once; a slow page holds up
     // only its own slot, not a whole batch.
@@ -247,7 +281,7 @@ export async function scrapeUrls(
       while (next < urls.length) {
         const i = next++;
         const url = urls[i];
-        if (url !== undefined) results[i] = await scrapeUrl(url, windowId, opts);
+        if (url !== undefined) results[i] = await scrapeUrl(url, windowId, opts, addressOf);
       }
     };
     await Promise.all(Array.from({ length: Math.min(opts.concurrentTabs, urls.length) }, worker));
@@ -258,6 +292,7 @@ export async function scrapeUrls(
       else failed.push({ url, reason: "failed to load or extract within timeout" });
     });
   } finally {
+    browser.webRequest.onResponseStarted.removeListener(recordAddress);
     // Close the scraper window
     try {
       await browser.windows.remove(windowId);

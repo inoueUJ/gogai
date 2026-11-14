@@ -70,6 +70,10 @@ export interface GetPageHtmlResult {
 /** 取ってきたページ1枚分。 */
 export interface ScrapedPage {
   url: string;
+  /** 転送のあと、最終的に着いた場所。動かす側がわかるときだけ。 */
+  finalUrl?: string;
+  /** ブラウザがそのページのためにつないだアドレス。動かす側がわかるときだけ。 */
+  ip?: string;
   title: string;
   html: string;
 }
