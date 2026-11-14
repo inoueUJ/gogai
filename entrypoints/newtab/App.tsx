@@ -1,18 +1,58 @@
+import Anthropic from '@anthropic-ai/sdk';
 import { useCallback, useEffect, useState } from 'react';
 
 import { getHistorySites, type RawSiteMetadata } from '@/lib/history';
 import { loadSettings, saveSetting } from '@/lib/storage';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
+import { btn } from './components/ui';
 
 /** 足場：何日分を見るか。タリさんは既定値を schemas.ts に置いている（ステップ5）。 */
 const DAYS_TO_ANALYZE = 14;
 const MAX_RESULTS = 30;
 
+/**
+ * 足場：Claude に1回だけ質問する。ステップ5でエージェントに置き換えるときに消す。
+ */
+async function askClaude(apiKey: string, sites: RawSiteMetadata[]) {
+  // dangerouslyAllowBrowser：SDK は、ブラウザで動くとキーが他人に見える事故を心配して止める。
+  // gogai では、キーの持ち主とページを開く人が同じなので、その事故は起きない。
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+
+  const response = await client.messages.create({
+    model: 'claude-sonnet-5-5',
+    max_tokens: 16000,
+    messages: [
+      {
+        role: 'user',
+        content:
+          '次の JSON は、ある人の直近2週間の閲覧履歴を、サイトごとにまとめたものです。' +
+          'この人が最近何に関心を持っているかを、日本語で3文以内で教えてください。\n\n' +
+          JSON.stringify(sites),
+      },
+    ],
+  });
+
+  const text = response.content
+    .map((block) => (block.type === 'text' ? block.text : ''))
+    .join('');
+
+  return {
+    text: response.stop_reason === 'refusal' ? 'Claude がこの依頼を断った。' : text,
+    inputTokens: response.usage.input_tokens,
+    outputTokens: response.usage.output_tokens,
+  };
+}
+
+type Answer = Awaited<ReturnType<typeof askClaude>>;
+
 function App() {
   const [loading, setLoading] = useState(true);
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [sites, setSites] = useState<RawSiteMetadata[]>([]);
+  const [asking, setAsking] = useState(false);
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const today = new Date().toLocaleDateString('ja-JP', {
     year: 'numeric',
@@ -42,6 +82,27 @@ function App() {
     setApiKey(key);
   }, []);
 
+  const ask = useCallback(async () => {
+    if (!apiKey) return;
+    setAsking(true);
+    setError(null);
+    try {
+      setAnswer(await askClaude(apiKey, sites));
+    } catch (err) {
+      if (err instanceof Anthropic.AuthenticationError) {
+        setError('API キーが正しくない。');
+      } else if (err instanceof Anthropic.RateLimitError) {
+        setError('呼びすぎ。少し待ってからもう一度。');
+      } else if (err instanceof Anthropic.APIError) {
+        setError(`API エラー ${err.status}：${err.message}`);
+      } else {
+        setError(String(err));
+      }
+    } finally {
+      setAsking(false);
+    }
+  }, [apiKey, sites]);
+
   if (loading) return null;
   if (!apiKey) return <ApiKeySetup onSave={saveKey} />;
 
@@ -49,6 +110,18 @@ function App() {
     <main>
       <h1>号外</h1>
       <p>{today}</p>
+      <button style={{ ...btn, opacity: asking ? 0.5 : 1 }} disabled={asking} onClick={ask}>
+        {asking ? '考え中…' : 'Claude に聞く'}
+      </button>
+      {error && <p style={{ color: '#a02620' }}>{error}</p>}
+      {answer && (
+        <section>
+          <p>{answer.text}</p>
+          <small>
+            送った量 {answer.inputTokens} トークン／返ってきた量 {answer.outputTokens} トークン
+          </small>
+        </section>
+      )}
       <ol>
         {sites.map((site) => (
           <li key={site.domain}>
