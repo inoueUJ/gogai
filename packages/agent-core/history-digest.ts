@@ -1,30 +1,6 @@
-import type { RawSiteMetadata } from "./history";
+import type { GetHistoryResult, RawSiteMetadata, SiteDigest } from './types';
 
-/**
- * 足場：packages/agent-core/types.ts に、
- * 既定値を schemas.ts に、このファイルを packages/agent-core/ に置いている。
- * ステップ4と5で引っ越す。
- */
-
-/** 1サイト分の履歴を、Claude に送れる大きさまで削ったもの。 */
-export interface SiteDigest {
-  domain: string;
-  visits: number;
-  pages: number;
-  /** 日付の文字列。モデルは、機械向けの数字より日付の方が考えやすい。 */
-  lastVisit: string;
-  score: number;
-  /** 上限つき。urls は全部捨てる。 */
-  sampleTitles: string[];
-}
-
-export interface GetHistoryResult {
-  windowDays: number;
-  /** モデルに見えていない分の大きさ。これが無いと、モデルは渡されたものを全部だと思い込む。 */
-  totalSitesSeen: number;
-  sites: SiteDigest[];
-}
-
+/** 足場：タリさんはこの数字を schemas.ts に置いている。ステップ5で引っ越す。 */
 /** 1サイトにつき、タイトルを何本まで残すか。 */
 const SAMPLE_TITLES = 5;
 

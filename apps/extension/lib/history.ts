@@ -1,18 +1,4 @@
-/**
- * 1つのサイト（ドメイン）分の履歴。
- * 足場：タリさんはこの型を packages/agent-core/types.ts に置いている。
- * gogai にはまだ無いので、ステップ4でそこへ引っ越す。
- */
-export interface RawSiteMetadata {
-  domain: string;
-  totalVisits: number;
-  uniquePages: number;
-  lastVisitTime: number;
-  averageVisitsPerDay: number;
-  titles: string[];
-  urls: string[];
-  relevanceScore: number;
-}
+import type { RawSiteMetadata } from '@gogai/agent-core';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** これより少ない回数しか見ていないサイトは、関心ではなく雑音として捨てる。 */

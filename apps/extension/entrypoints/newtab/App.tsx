@@ -1,8 +1,13 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { useCallback, useEffect, useState } from 'react';
 
-import { getHistorySites, type RawSiteMetadata } from '@/lib/history';
-import { buildHistoryDigest, type GetHistoryResult } from '@/lib/history-digest';
+import {
+  buildHistoryDigest,
+  type GetHistoryResult,
+  type RawSiteMetadata,
+} from '@gogai/agent-core';
+
+import { getHistorySites } from '@/lib/history';
 import { loadSettings, saveSetting } from '@/lib/storage';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
