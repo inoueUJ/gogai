@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { BUILD_STEPS } from '@/lib/protocol';
-import { loadHomepage, loadSettings, saveSetting } from '@/lib/storage';
+import { KEYS, extensionStore, loadHomepage, loadSettings, saveSetting } from '@/lib/storage';
 import { toRenderable } from '@/lib/transpile';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
@@ -15,6 +15,8 @@ function App() {
   const [apiKey, setApiKey] = useState<string | null>(null);
   /** 変換を済ませた、表示できる形のページ。Sandpack に渡す。 */
   const [renderedCode, setRenderedCode] = useState<string | null>(null);
+  /** 途中で止まったままのセッション。「続きを再開」として出す。 */
+  const [resumable, setResumable] = useState<string | null>(null);
   /** 前のページを出したまま作り直しているとき、進み具合の画面を上にかぶせるか。 */
   const [viewProgress, setViewProgress] = useState(false);
   /** 閉じた失敗の知らせ。同じ知らせが、いつまでも残らないようにする。 */
@@ -28,12 +30,18 @@ function App() {
     if (!state.running) setViewProgress(false);
   }, [state.running]);
 
-  // 保存してあるキーと、前に作ったページを読む。
+  // 保存してあるキーと、前に作ったページと、やりかけのセッションを読む。
+  // 朝の自動作成は、タブを開くことではなく、裏の目覚ましが始める。
   useEffect(() => {
     (async () => {
       try {
-        const [settings, homepage] = await Promise.all([loadSettings(), loadHomepage()]);
+        const [settings, homepage, activeSession] = await Promise.all([
+          loadSettings(),
+          loadHomepage(),
+          extensionStore.get<string>(KEYS.activeSessionId),
+        ]);
         setApiKey(settings.apiKey);
+        setResumable(activeSession ?? null);
         if (homepage?.code) setRenderedCode(toRenderable(homepage.code));
       } finally {
         setLoading(false);
@@ -75,6 +83,11 @@ function App() {
           <button style={btn} onClick={() => build()}>
             今日のページを作る
           </button>
+          {resumable && (
+            <button style={{ ...btn, backgroundColor: '#555' }} onClick={() => build({ resume: true })}>
+              続きを再開
+            </button>
+          )}
         </div>
       </div>
     );

@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import { runHomepageBuild, type RunPhase } from '@gogai/agent-core';
 
+import { shouldAutoRebuild } from './auto-rebuild';
 import { browserBridge } from './browser-bridge';
 import {
   INITIAL_BUILD_STATE,
@@ -11,13 +12,14 @@ import {
   type BuildState,
   type PageMsg,
 } from './protocol';
-import { KEYS, extensionStore, loadSettings, saveHomepage } from './storage';
+import { KEYS, extensionStore, loadHomepage, loadSettings, saveHomepage } from './storage';
 
 type Port = Parameters<Parameters<typeof browser.runtime.onConnect.addListener>[0]>[0];
 
 /**
  * 作っている間、この間隔で Chrome の軽い機能を1回呼ぶ。
  * service worker は、何もしない時間が30秒ほど続くと眠らされる。呼ぶたびに、その時間が0に戻る。
+ * 1分おきの目覚ましは、それより遅い保険。思いがけず止まったあとに、再開させる。
  */
 const KEEPALIVE_INTERVAL_MS = 20_000;
 
@@ -30,11 +32,9 @@ const NARRATION_STORAGE_CAP = 2_000;
  * ただ1つの「作る仕事」の持ち主。
  * runHomepageBuild を service worker の中で動かし、いまの様子を持ち、
  * 同時に1つしか走らないようにし、つながっているタブ全部に進み具合を知らせ、
- * 様子の写しを間をあけて保存する。
+ * 様子の写しを間をあけて保存し、起きたときにやりかけがあれば再開する。
  *
  * service worker は1つのプロフィールに1つなので、この持ち主も1つ。
- *
- * 足場：眠らされたあとの再開と、朝の自動作成は、まだ無い（ステップ9）。
  */
 export class BuildManager {
   private state: BuildState = { ...INITIAL_BUILD_STATE };
@@ -59,7 +59,7 @@ export class BuildManager {
         this.send(port, { kind: 'snapshot', state: this.state });
         break;
       case 'startBuild':
-        void this.startBuild();
+        void this.startBuild({ resume: msg.resume });
         break;
       case 'cancel':
         this.cancel();
@@ -80,16 +80,70 @@ export class BuildManager {
     for (const port of [...this.ports]) this.send(port, msg);
   }
 
+  // ---- 目覚まし ------------------------------------------------------------
+
+  /**
+   * 裏が起きたときと、目覚ましが鳴るたびに呼ばれる。
+   * やりかけのセッションがあれば、つなぎ直して続ける（orchestrator が記録を読み直し、
+   * 返事をもらえなかった道具に返事をするので、取りこぼしが無い）。
+   * 無ければ、朝の自動作成をするかを考える。
+   * 「作っている」の印が、これらが重なって走るのを防ぐ。
+   */
+  async tick() {
+    if (this.running) {
+      // 作っている最中だが、裏はいま起きたばかりかもしれない。起こし続ける仕組みが動いているようにする。
+      this.startKeepalive();
+      return;
+    }
+
+    const sessionId = await extensionStore.get<string>(KEYS.activeSessionId);
+    if (sessionId) {
+      void this.startBuild({ resume: true });
+      return;
+    }
+
+    await this.maybeAutoRebuild();
+  }
+
+  /** 今日最初の新しいタブを開いたとき、もう今日のページが出ているようにするか。 */
+  private async maybeAutoRebuild() {
+    const [settings, homepage, lastAttempt] = await Promise.all([
+      loadSettings(),
+      loadHomepage(),
+      extensionStore.get<string>(KEYS.lastAutoBuildAttempt),
+    ]);
+    const now = new Date();
+
+    if (
+      !shouldAutoRebuild({
+        enabled: settings.autoRebuild,
+        hasApiKey: Boolean(settings.apiKey),
+        isRunning: this.running,
+        lastBuildTimestamp: homepage?.timestamp,
+        lastAutoAttemptTimestamp: lastAttempt,
+        now,
+      })
+    ) {
+      return;
+    }
+
+    // 作り始める前に、試した時刻を記録する。
+    // 次に起きたとき（または、やめた・失敗したあと）に、今朝もう一度始めないようにする。
+    await extensionStore.set(KEYS.lastAutoBuildAttempt, now.toISOString());
+    void this.startBuild({ resume: false });
+  }
+
   // ---- 作る ----------------------------------------------------------------
 
-  async startBuild() {
+  async startBuild(opts: { resume?: boolean } = {}) {
     if (this.running) {
       console.log('[BuildManager] startBuild は無視した。もう作っている最中');
       return; // 同時に走るのは1つだけ。2つ目の「作り始めて」は、いまの様子を見るだけになる。
     }
 
     // 最初の await より前に、「作っている」の印を立てる。
-    // 待っている間に次の「作り始めて」が来ても、2つ目が始まらないようにする。
+    // 裏が起きた瞬間、tick() は何か所からも同時に呼ばれる（一番上、立ち上げ、入れ直し、目覚まし）。
+    // 印を立てるのが loadSettings のあとだと、それぞれが自分のセッションを始めてしまう。
     this.running = true;
     this.controller = new AbortController();
 
@@ -106,16 +160,21 @@ export class BuildManager {
       this.state = { ...INITIAL_BUILD_STATE, running: true, phase: 'setup' };
       this.broadcast({ kind: 'snapshot', state: this.state });
       this.startKeepalive();
-      console.log('[BuildManager] 作り始めた');
+      console.log('[BuildManager] 作り始めた', { resume: Boolean(opts.resume) });
 
       // dangerouslyAllowBrowser：SDK は、ブラウザで動くとキーが他人に見える事故を心配して止める。
       // gogai では、キーの持ち主と使う人が同じなので、その事故は起きない。隠すためのサーバーも無い。
       const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
 
+      const resumeSessionId = opts.resume
+        ? await extensionStore.get<string>(KEYS.activeSessionId)
+        : undefined;
+
       const result = await runHomepageBuild({
         client,
         bridge: browserBridge,
         store: extensionStore,
+        resumeSessionId,
         signal: this.controller.signal,
         callbacks: {
           onPhase: (phase, detail) => this.onPhase(phase, detail),
@@ -136,6 +195,7 @@ export class BuildManager {
       this.state = { ...this.state, running: false, phase: 'error', error: message };
       this.broadcast({ kind: 'error', message });
       await this.mirror(true);
+      this.notifyFailure(message);
       console.error('[BuildManager] 失敗した', error);
     } finally {
       this.running = false;
@@ -214,5 +274,23 @@ export class BuildManager {
   private stopKeepalive() {
     if (this.keepalive) clearInterval(this.keepalive);
     this.keepalive = null;
+  }
+
+  // ---- 失敗を知らせる --------------------------------------------------------
+
+  private notifyFailure(message: string) {
+    // 知らせるのは、誰も見ていないときだけ。タブが開いていれば、そこに失敗が出ている。
+    // 裏で勝手に作って失敗した場合は、何もしないと誰にも気づかれずに消える。
+    if (this.ports.size > 0) return;
+    try {
+      browser.notifications.create({
+        type: 'basic',
+        iconUrl: browser.runtime.getURL('/icon/128.png'),
+        title: '号外：ページを作るのに失敗した',
+        message: message.slice(0, 200),
+      });
+    } catch {
+      // 通知の権限が無いか、使えない。ほかにできることは無い。
+    }
   }
 }

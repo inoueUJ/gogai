@@ -12,6 +12,9 @@ export const KEYS = {
   homepage: 'homepageData',
   /** 作っている様子の写し。裏が眠っている間に開いたタブが、すぐに表示するため。間をあけて保存する。 */
   buildSnapshot: 'buildSnapshot',
+  autoRebuild: 'autoRebuild',
+  /** 最後に自動で作ろうとした時刻（成功しても失敗しても）。 */
+  lastAutoBuildAttempt: 'lastAutoBuildAttempt',
 } as const;
 
 export interface Homepage {
@@ -23,6 +26,8 @@ export interface Homepage {
 
 export interface Settings {
   apiKey: string | null;
+  /** 何も保存されていなければ、有効。切りたい人が切る作り。 */
+  autoRebuild: boolean;
 }
 
 /** agent-core が ID を覚えるための KVStore。harness ではファイル、ここでは chrome.storage.local。 */
@@ -40,13 +45,14 @@ export const extensionStore: KVStore = {
 };
 
 export async function loadSettings(): Promise<Settings> {
-  const s = await browser.storage.local.get([KEYS.apiKey]);
+  const s = await browser.storage.local.get([KEYS.apiKey, KEYS.autoRebuild]);
   return {
     apiKey: (s[KEYS.apiKey] as string | undefined) ?? null,
+    autoRebuild: s[KEYS.autoRebuild] !== false,
   };
 }
 
-export async function saveSetting<K extends 'apiKey'>(key: K, value: Settings[K]): Promise<void> {
+export async function saveSetting<K extends 'apiKey' | 'autoRebuild'>(key: K, value: Settings[K]): Promise<void> {
   await browser.storage.local.set({ [KEYS[key]]: value });
 }
 

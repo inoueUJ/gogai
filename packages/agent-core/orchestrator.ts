@@ -34,6 +34,9 @@ interface Emit {
 
 const MANAGED_AGENTS_BETA = 'managed-agents-2026-04-01';
 
+/** 切れた流れを、何回までつなぎ直すか。これを超えたら、あきらめる。 */
+const MAX_STREAM_RECONNECTS = 20;
+
 /** どこに置いてと頼んでも、ファイルはこの下に置かれる。だから最初からここを頼む。 */
 const UPLOAD_ROOT = '/mnt/session/uploads';
 
@@ -51,6 +54,11 @@ export interface RunOptions {
   callbacks?: RunCallbacks;
   /** 途中でやめるための合図。 */
   signal?: AbortSignal;
+  /**
+   * 新しく作らずに、いまあるセッションの続きから始める（裏が途中で止まったあとなど）。
+   * このとき model は見ない。セッションは、始めたときのエージェント（とモデル）のまま続く。
+   */
+  resumeSessionId?: string;
   now?: Date;
 }
 
@@ -69,14 +77,19 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
   ]);
   emit.log(`agent=${agentId} environment=${environmentId}`);
 
-  emit.phase('session-create');
-  const session = await client.beta.sessions.create({
-    agent: agentId,
-    environment_id: environmentId,
-    title: `Homepage ${(opts.now ?? new Date()).toISOString().slice(0, 10)}`,
-  });
-  const sessionId = session.id;
-  await store.set(STORAGE_KEYS.activeSessionId, sessionId);
+  let resumed = opts.resumeSessionId;
+  if (!resumed) {
+    emit.phase('session-create');
+    const session = await client.beta.sessions.create({
+      agent: agentId,
+      environment_id: environmentId,
+      title: `Homepage ${(opts.now ?? new Date()).toISOString().slice(0, 10)}`,
+    });
+    resumed = session.id;
+    // 覚えておくのは、この ID だけ。これがあれば、残りは Anthropic 側の記録から取り戻せる。
+    await store.set(STORAGE_KEYS.activeSessionId, resumed);
+  }
+  const sessionId = resumed;
   emit.log(`session=${sessionId}`);
 
   // 送ったファイルの ID を覚えておく。セッションを消してもファイルは残るので、あとで別に消す。
@@ -120,12 +133,22 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
     }
   };
 
+  // 道具は動かし終えたが、結果がまだ届いていないもの。道具の依頼の ID ごとに取っておく。
+  // 送るのに失敗したら（作っている途中で通信が切れた）、つなぎ直したあとに同じ結果を送り直す。
+  // ページを取り直さなくて済む。
+  const undelivered = new Map<string, { is_error?: true; text: string }>();
+
   /**
    * 決まり2：道具を頼まれたら、必ず返事をする。
    * 返事が来ない agent.custom_tool_use があると、セッションは永遠に待ち続ける。
+   * ここが投げるのは、結果を送れなかったときだけ。結果は、次に試すときのために取ってある。
    */
   const dispatch = async (event: CustomToolUse): Promise<void> => {
-    const result = await runTool(event);
+    let result = undelivered.get(event.id);
+    if (!result) {
+      result = await runTool(event);
+      undelivered.set(event.id, result);
+    }
     await client.beta.sessions.events.send(sessionId, {
       events: [
         {
@@ -136,6 +159,7 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
         },
       ],
     });
+    undelivered.delete(event.id);
   };
 
   /** 流れてきた出来事を見て、進み具合として知らせる。 */
@@ -163,45 +187,110 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
   };
 
   try {
-    // 決まり1：聞き始めてから、頼む。
-    // 流れは、聞き始めたあとの出来事しか届けない。先に頼むと、最初の出来事を聞き逃す。
-    const stream = await client.beta.sessions.events.stream(sessionId, undefined, { signal });
+    const seen = new Set<string>(); // 見た出来事の ID。同じ出来事を2回数えない。
+    const answered = new Set<string>(); // 返事が届いた、道具の依頼の ID。
+    let kickedOff = false;
+    let finished = false;
 
-    await client.beta.sessions.events.send(sessionId, {
-      events: [
-        {
-          type: 'user.message',
-          content: [
+    // 流れは、セッションが終わる前に閉じることがある（長い道具の最中、出来事が流れない間が多い）。
+    // それは仕事の終わりではない。つなぎ直し、聞き逃した分を読み直して、続ける。
+    for (let attempt = 0; !finished; attempt++) {
+      if (signal?.aborted) throw new Error('aborted');
+      if (attempt > MAX_STREAM_RECONNECTS) {
+        throw new Error(`Lost the session stream ${MAX_STREAM_RECONNECTS} times; giving up.`);
+      }
+      if (attempt > 0) {
+        emit.log(`stream closed before the session finished; reconnecting (${attempt})`);
+        await new Promise((r) => setTimeout(r, Math.min(1000 * attempt, 5000)));
+      }
+
+      // 決まり1：何よりも先に、聞き始める。
+      // 流れは、聞き始めたあとの出来事しか届けない。先に頼むと、最初の出来事を聞き逃す。
+      const stream = await client.beta.sessions.events.stream(sessionId, undefined, { signal });
+
+      // 次に、いままでの記録を全部読む。
+      // 聞き始める前のすき間を埋める。再開も、つなぎ直しも、これで取りこぼしが無くなる。
+      const history: SessionEvent[] = [];
+      for await (const event of client.beta.sessions.events.list(sessionId)) {
+        history.push(event);
+      }
+
+      for (const event of history) {
+        if (event.type === 'user.custom_tool_result') answered.add(event.custom_tool_use_id);
+        if (event.type === 'user.message') kickedOff = true;
+      }
+      for (const event of history) {
+        if (seen.has(event.id)) continue;
+        seen.add(event.id);
+        observe(event);
+      }
+
+      // 終わりとして数えるのは、頼んだあとの「止まった」だけ。
+      // できたてのセッションは、頼む前に一度止まることがある。
+      const kickoffAt = history.findIndex((e) => e.type === 'user.message');
+      if (kickoffAt !== -1 && history.slice(kickoffAt).some(isTerminal)) {
+        finished = true;
+        break;
+      }
+
+      if (!kickedOff) {
+        await client.beta.sessions.events.send(sessionId, {
+          events: [
             {
-              type: 'text',
-              text: buildKickoffMessage({
-                now: opts.now ?? new Date(),
-                userSystemPrompt: opts.userSystemPrompt,
-              }),
+              type: 'user.message',
+              content: [
+                {
+                  type: 'text',
+                  text: buildKickoffMessage({
+                    now: opts.now ?? new Date(),
+                    userSystemPrompt: opts.userSystemPrompt,
+                  }),
+                },
+              ],
             },
           ],
-        },
-      ],
-    });
+        });
+        kickedOff = true;
+      }
 
-    // できたてのセッションは、頼む前に一度「止まった」と知らせることがある。
-    // 動き始めたのを見てからの「止まった」だけを、終わりとして数える。
-    let started = false;
+      try {
+        // 流れが切れたとき、返事をもらえないまま残った道具の依頼に、あらためて返事をする。
+        // answered に入っているのは、結果がセッションに届いたものだけ。
+        for (const event of history) {
+          if (event.type === 'agent.custom_tool_use' && !answered.has(event.id)) {
+            emit.log(`re-answering orphaned tool call ${event.id}`);
+            await dispatch(event);
+            answered.add(event.id);
+          }
+        }
 
-    for await (const event of stream) {
-      if (signal?.aborted) throw new Error('aborted');
+        for await (const event of stream) {
+          if (signal?.aborted) throw new Error('aborted');
 
-      // 途中経過の出来事には id が無く、終わりの印にもならない。
-      if (event.type === 'event_start' || event.type === 'event_delta') continue;
+          // 途中経過の出来事には id が無く、終わりの印にもならない。id を読もうとすると落ちる。
+          if (event.type === 'event_start' || event.type === 'event_delta') continue;
 
-      if (event.type === 'session.status_running' || event.type.startsWith('agent.')) started = true;
+          if (!seen.has(event.id)) {
+            seen.add(event.id);
+            observe(event);
+            if (event.type === 'agent.custom_tool_use' && !answered.has(event.id)) {
+              await dispatch(event);
+              answered.add(event.id);
+            }
+          }
 
-      observe(event);
-      if (event.type === 'agent.custom_tool_use') await dispatch(event);
-
-      if (event.type === 'session.status_terminated' || (started && isTerminal(event))) {
-        if (event.type === 'session.status_idle') emit.log(`idle: ${event.stop_reason.type}`);
-        break;
+          // 終わりの確かめは、すでに見た出来事も含めて、全部の出来事でやる。
+          // 2回目だからと飛ばすと、記録の方で先に届いていた「終わり」を見逃し、いつまでも終わらない。
+          if (isTerminal(event)) {
+            if (event.type === 'session.status_idle') emit.log(`idle: ${event.stop_reason.type}`);
+            finished = true;
+            break;
+          }
+        }
+      } catch (err) {
+        // 通信が切れたのは、ふつうに閉じたのと同じように、つなぎ直す。やめる合図は、つなぎ直さない。
+        if (signal?.aborted) throw err;
+        emit.log(`stream error: ${String(err)}`);
       }
     }
 

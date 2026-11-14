@@ -21,10 +21,7 @@ test("matches hosts and subdomains without matching lookalikes", () => {
   expect(isBlocked("google.com.evil.test", ["google.com"])).toBe(false);
 });
 
-/**
- * ネットワークもブラウザも使わずに、道具のやりとりを動かす。にせの client を渡している。
- * 足場：再開（resume）の場合は、ステップ9で orchestrator に聞き直しを入れてから確かめる。
- */
+/** ネットワークもブラウザも使わずに、流れから届いた道具の依頼と、記録から読み直した依頼の両方を動かす。 */
 async function runTools(urls: string[], blockedSites?: string[] | (() => Promise<string[]>), resume = false, afterHistory?: () => void, scrape?: BrowserBridge["getPageHtml"]) {
   const results: any[] = [];
   const uploads: string[] = [];
@@ -73,7 +70,7 @@ async function runTools(urls: string[], blockedSites?: string[] | (() => Promise
     getHistory: async () => ({ sites: fixtureHistory(), totalSitesSeen: fixtureHistory().length }),
     getPageHtml: scrape ?? (async ({ urls }) => { calls.push(urls); return { pages: [], failed: urls.map(url => ({ url, reason: "unavailable" })) }; }),
   };
-  await runHomepageBuild({ client, store, bridge, blockedSites, callbacks: { onLog: line => logs.push(line) } });
+  await runHomepageBuild({ client, store, bridge, blockedSites, resumeSessionId: resume ? "session" : undefined, callbacks: { onLog: line => logs.push(line) } });
   return { results, calls, logs, uploads };
 }
 
@@ -101,9 +98,9 @@ test("uses newly saved blocked sites for the next tool call in an active build",
   });
 });
 
-test("never forwards blocked or non-http URLs", async () => {
+test("never forwards blocked or non-http URLs, including on resume", async () => {
   const urls = ["https://bank.test", "https://sub.bank.test", "https:/bank.test", "https:\\bank.test", "file:///secret", "chrome://settings", "javascript:alert(1)", "not a url"];
-  for (const resume of [false]) {
+  for (const resume of [false, true]) {
     const { results, calls, logs } = await runTools(urls, ["bank.test"], resume);
     expect(calls).toEqual([]);
     expect(results[1].is_error).toBeUndefined();
