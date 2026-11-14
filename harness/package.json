@@ -1,0 +1,16 @@
+{
+  "name": "@gogai/harness",
+  "private": true,
+  "type": "module",
+  "description": "エージェントの本体を Chrome の外で試すための、Bun のスクリプト。",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@gogai/agent-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.14",
+    "typescript": "^5.9.3"
+  }
+}
