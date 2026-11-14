@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { useCallback, useEffect, useState } from 'react';
 
 import { getHistorySites, type RawSiteMetadata } from '@/lib/history';
+import { buildHistoryDigest, type GetHistoryResult } from '@/lib/history-digest';
 import { loadSettings, saveSetting } from '@/lib/storage';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
@@ -14,7 +15,7 @@ const MAX_RESULTS = 30;
 /**
  * 足場：Claude に1回だけ質問する。ステップ5でエージェントに置き換えるときに消す。
  */
-async function askClaude(apiKey: string, sites: RawSiteMetadata[]) {
+async function askClaude(apiKey: string, digest: GetHistoryResult) {
   // dangerouslyAllowBrowser：SDK は、ブラウザで動くとキーが他人に見える事故を心配して止める。
   // gogai では、キーの持ち主とページを開く人が同じなので、その事故は起きない。
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
@@ -26,9 +27,10 @@ async function askClaude(apiKey: string, sites: RawSiteMetadata[]) {
       {
         role: 'user',
         content:
-          '次の JSON は、ある人の直近2週間の閲覧履歴を、サイトごとにまとめたものです。' +
+          '次の JSON は、ある人の閲覧履歴を、サイトごとにまとめて上位だけ残したものです。' +
+          'totalSitesSeen は、削る前のサイトの数です。' +
           'この人が最近何に関心を持っているかを、日本語で3文以内で教えてください。\n\n' +
-          JSON.stringify(sites),
+          JSON.stringify(digest),
       },
     ],
   });
@@ -50,6 +52,7 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [sites, setSites] = useState<RawSiteMetadata[]>([]);
+  const [totalSitesSeen, setTotalSitesSeen] = useState(0);
   const [asking, setAsking] = useState(false);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +77,10 @@ function App() {
   }, []);
 
   useEffect(() => {
-    getHistorySites(DAYS_TO_ANALYZE, MAX_RESULTS).then(({ sites }) => setSites(sites));
+    getHistorySites(DAYS_TO_ANALYZE, MAX_RESULTS).then(({ sites, totalSitesSeen }) => {
+      setSites(sites);
+      setTotalSitesSeen(totalSitesSeen);
+    });
   }, []);
 
   const saveKey = useCallback(async (key: string) => {
@@ -87,7 +93,13 @@ function App() {
     setAsking(true);
     setError(null);
     try {
-      setAnswer(await askClaude(apiKey, sites));
+      // 送る前に縮める。画面の一覧は、縮める前のものをそのまま出している。
+      const digest = buildHistoryDigest(sites, {
+        daysToAnalyze: DAYS_TO_ANALYZE,
+        maxResults: MAX_RESULTS,
+        totalSitesSeen,
+      });
+      setAnswer(await askClaude(apiKey, digest));
     } catch (err) {
       if (err instanceof Anthropic.AuthenticationError) {
         setError('API キーが正しくない。');
@@ -101,7 +113,7 @@ function App() {
     } finally {
       setAsking(false);
     }
-  }, [apiKey, sites]);
+  }, [apiKey, sites, totalSitesSeen]);
 
   if (loading) return null;
   if (!apiKey) return <ApiKeySetup onSave={saveKey} />;
