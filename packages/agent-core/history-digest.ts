@@ -32,3 +32,15 @@ export function buildHistoryDigest(
     sites: digest,
   };
 }
+
+/** URL から、ファイル名に使える短い名前を作る。置き場所を読みやすくするため。 */
+export function slugifyUrl(url: string): string {
+  let host = url;
+  try {
+    host = new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    // URL として読めなくても、決まった名前は返す
+  }
+  const slug = host.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
+  return slug || 'page';
+}

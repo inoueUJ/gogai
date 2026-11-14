@@ -1,10 +1,19 @@
 import type Anthropic from '@anthropic-ai/sdk';
 
-import { buildHistoryDigest } from './history-digest';
-import { buildKickoffMessage } from './prompt';
+import { buildHistoryDigest, slugifyUrl } from './history-digest';
+import { OUTPUT_PATH, buildKickoffMessage } from './prompt';
 import { DEFAULTS } from './schemas';
 import { STORAGE_KEYS, ensureAgent, ensureEnvironment, type HomepageModel } from './setup';
-import type { BrowserBridge, GetHistoryResult, KVStore, RunCallbacks, RunPhase } from './types';
+import type {
+  BrowserBridge,
+  GetHistoryResult,
+  GetPageHtmlResult,
+  HomepageBuildResult,
+  KVStore,
+  PageRef,
+  RunCallbacks,
+  RunPhase,
+} from './types';
 
 type SessionEvent = Anthropic.Beta.Sessions.BetaManagedAgentsSessionEvent;
 type CustomToolUse = Anthropic.Beta.Sessions.BetaManagedAgentsAgentCustomToolUseEvent;
@@ -16,6 +25,11 @@ interface Emit {
   log(line: string): void;
 }
 
+const MANAGED_AGENTS_BETA = 'managed-agents-2026-04-01';
+
+/** どこに置いてと頼んでも、ファイルはこの下に置かれる。だから最初からここを頼む。 */
+const UPLOAD_ROOT = '/mnt/session/uploads';
+
 export interface RunOptions {
   client: Anthropic;
   bridge: BrowserBridge;
@@ -26,16 +40,7 @@ export interface RunOptions {
   now?: Date;
 }
 
-/**
- * 足場：5c の時点では、ページを書く所まで行かない。
- * 5d で、できたページの中身を返すようにする。
- */
-export interface RunResult {
-  sessionId: string;
-  finalMessage: string;
-}
-
-export async function runHomepageBuild(opts: RunOptions): Promise<RunResult> {
+export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildResult> {
   const { client, bridge, store, callbacks } = opts;
   const emit: Emit = {
     phase: (p, d) => callbacks?.onPhase?.(p, d),
@@ -60,19 +65,26 @@ export async function runHomepageBuild(opts: RunOptions): Promise<RunResult> {
   await store.set(STORAGE_KEYS.activeSessionId, sessionId);
   emit.log(`session=${sessionId}`);
 
+  // 送ったファイルの ID を覚えておく。セッションを消してもファイルは残るので、あとで別に消す。
+  const uploadedFileIds: string[] = (await store.get<string[]>(STORAGE_KEYS.uploadedFileIds)) ?? [];
+  const rememberUpload = async (id: string) => {
+    uploadedFileIds.push(id);
+    await store.set(STORAGE_KEYS.uploadedFileIds, uploadedFileIds);
+  };
+
   let finalMessage = '';
 
   /** 道具を動かす。失敗しても投げず、「失敗した」という結果にして返す。 */
   const runTool = async (event: CustomToolUse): Promise<{ is_error?: true; text: string }> => {
     try {
-      let result: GetHistoryResult;
+      let result: GetHistoryResult | GetPageHtmlResult;
       switch (event.name) {
         case 'getHistory':
           result = await runGetHistory(event, bridge, emit);
           break;
         case 'getPageHtml':
-          // 足場：5d で作る。
-          throw new Error('getPageHtml is not implemented yet in this build.');
+          result = await runGetPageHtml(event, { client, bridge, sessionId, rememberUpload, emit });
+          break;
         default:
           throw new Error(`Unknown custom tool: ${event.name}`);
       }
@@ -166,12 +178,17 @@ export async function runHomepageBuild(opts: RunOptions): Promise<RunResult> {
       }
     }
 
+    emit.phase('writing');
+    const code = await collectDeliverable(client, sessionId, finalMessage, emit);
     emit.phase('done');
-    return { sessionId, finalMessage };
+    return { code: code.code, sessionId, source: code.source };
   } finally {
     // 決まり4：最後に必ず消す。
-    // やりとりの記録には、送った履歴が全部入っている。成功しても失敗しても消す。
+    // やりとりの記録には、送った履歴とページの中身が全部入っている。
+    // 送ったファイルは、セッションとは別に残る。両方を、成功しても失敗しても消す。
     emit.phase('cleanup');
+    await Promise.allSettled(uploadedFileIds.map((id) => client.beta.files.delete(id)));
+    await store.remove(STORAGE_KEYS.uploadedFileIds);
     await deleteSessionWhenSettled(client, sessionId).catch((err) =>
       emit.log(`session ${sessionId} was not deleted: ${String(err)}`),
     );
@@ -207,6 +224,122 @@ async function runGetHistory(
   const digest = buildHistoryDigest(sites, { daysToAnalyze, maxResults, totalSitesSeen });
   emit.log(`history: ${digest.sites.length} of ${digest.totalSitesSeen} domains`);
   return digest;
+}
+
+async function runGetPageHtml(
+  event: CustomToolUse,
+  ctx: {
+    client: Anthropic;
+    bridge: BrowserBridge;
+    sessionId: string;
+    rememberUpload: (id: string) => Promise<void>;
+    emit: Emit;
+  },
+): Promise<GetPageHtmlResult> {
+  const input = event.input as { urls: string[]; loadDelayMs?: number };
+  ctx.emit.phase('scraping', `${input.urls.length} pages`);
+
+  const { pages, failed } = await ctx.bridge.getPageHtml({
+    urls: input.urls,
+    loadDelayMs: input.loadDelayMs ?? DEFAULTS.loadDelayMs,
+  });
+
+  const refs: PageRef[] = [];
+  const mountFailures = [...failed];
+
+  for (const page of pages) {
+    try {
+      const filename = `${slugifyUrl(page.url)}_${refs.length}.html`;
+      // まず、ページを Anthropic 側にファイルとして送る。
+      const upload = await ctx.client.beta.files.upload({
+        file: new File([page.html], filename, { type: 'text/html' }),
+      });
+      await ctx.rememberUpload(upload.id);
+
+      // 次に、そのファイルを作業場に置く。
+      // セッションは、まさにこの返事を待って止まっている最中。その間に置く。
+      const resource = await ctx.client.beta.sessions.resources.add(ctx.sessionId, {
+        type: 'file',
+        file_id: upload.id,
+        mount_path: `${UPLOAD_ROOT}/pages/${filename}`,
+      });
+
+      refs.push({
+        url: page.url,
+        title: page.title,
+        // 頼んだ場所ではなく、返ってきた場所を伝える。
+        // 違う場所を伝えると、モデルは無いファイルを探し続ける。
+        mountPath: resource.mount_path,
+        bytes: page.html.length,
+      });
+      ctx.emit.log(`mounted ${page.url} -> ${resource.mount_path} (${page.html.length}b)`);
+    } catch (err) {
+      mountFailures.push({ url: page.url, reason: `mount failed: ${String(err)}` });
+    }
+  }
+
+  if (refs.length === 0 && mountFailures.length > 0) {
+    throw new Error(
+      `No pages could be mounted. Failures: ${mountFailures
+        .map((f) => `${f.url} (${f.reason})`)
+        .join('; ')}`,
+    );
+  }
+
+  return { pages: refs, failed: mountFailures };
+}
+
+// ---------------------------------------------------------------------------
+// できたページを受け取る
+// ---------------------------------------------------------------------------
+
+const CODE_FENCE = /```(?:tsx|jsx|ts|js|typescript|javascript)?\s*\n([\s\S]*?)```/;
+
+/** モデルがファイルの中身を ```tsx で囲んでいたら、外す。 */
+function stripFence(text: string): string {
+  const fenced = text.match(CODE_FENCE);
+  return (fenced?.[1] ?? text).trim();
+}
+
+async function collectDeliverable(
+  client: Anthropic,
+  sessionId: string,
+  finalMessage: string,
+  emit: Emit,
+): Promise<{ code: string; source: HomepageBuildResult['source'] }> {
+  // 「止まった」の知らせから、書かれたファイルが一覧に出るまで、少し間がある。
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      for await (const file of client.beta.files.list({
+        scope_id: sessionId,
+        betas: [MANAGED_AGENTS_BETA],
+      })) {
+        if (!/\.(tsx|jsx|ts|js)$/.test(file.filename)) continue;
+        const response = await client.beta.files.download(file.id);
+        const text = await response.text();
+        if (text.trim()) {
+          emit.log(`deliverable from session output: ${file.filename} (${text.length}b)`);
+          return { code: stripFence(text), source: 'session-output' };
+        }
+      }
+    } catch (err) {
+      emit.log(`files.list attempt ${attempt + 1} failed: ${String(err)}`);
+    }
+    await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+  }
+
+  // 予備の道：モデルは、ファイルを書く代わりに（または書いたうえで）、
+  // 返事の中にコードを書くことがある。全部失敗にするよりはよい。
+  const fenced = finalMessage.match(CODE_FENCE)?.[1];
+  if (fenced?.includes('PersonalizedHomepage')) {
+    emit.log('deliverable recovered from message fence');
+    return { code: fenced.trim(), source: 'message-fence' };
+  }
+
+  throw new Error(
+    `Agent produced no homepage. Expected a file at ${OUTPUT_PATH}. ` +
+      `Final message: ${finalMessage.slice(0, 400)}`,
+  );
 }
 
 // ---------------------------------------------------------------------------

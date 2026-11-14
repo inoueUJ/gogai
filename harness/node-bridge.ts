@@ -11,6 +11,9 @@ import type { BrowserBridge, KVStore, RawSiteMetadata } from '@gogai/agent-core'
 
 /** harness が覚えておくもの（エージェントと環境の ID）の置き場。このスクリプトの隣に作る。 */
 export const STATE_PATH = join(import.meta.dir, '.agent-state.json');
+/** できたページの置き場。 */
+export const OUT_DIR = join(import.meta.dir, 'out');
+export const OUT_PATH = join(OUT_DIR, 'homepage.tsx');
 
 /** KVStore の、JSON ファイル版。拡張機能では chrome.storage.local がこの役をする。 */
 export class FileKVStore implements KVStore {
@@ -77,10 +80,58 @@ export function fixtureHistory(now = Date.now()): RawSiteMetadata[] {
   ];
 }
 
-/** BrowserBridge の、にせもの版。本物は拡張機能が chrome.history で用意する。 */
+/** 拡張機能の lib/scraper.ts がやる掃除の、おおざっぱな代役。 */
+function cleanHtml(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\son\w+="[^"]*"/gi, '')
+    .replace(/\n{3,}/g, '\n\n');
+}
+
+function titleOf(html: string, url: string): string {
+  const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  return m ? m[1].trim().slice(0, 200) : url;
+}
+
+/**
+ * BrowserBridge の、にせもの版。本物は拡張機能が chrome.history と chrome.tabs で用意する。
+ *
+ * これは試すための道具で、本番の代わりではない。
+ * ログインが要るページも、JavaScript で作られるページも見えない。
+ * だから本番では、getPageHtml を自分のブラウザの中で動かす。
+ */
 export const nodeBridge: BrowserBridge = {
   async getHistory() {
     const sites = fixtureHistory();
     return { sites, totalSitesSeen: sites.length };
+  },
+
+  async getPageHtml({ urls }) {
+    const pages: Array<{ url: string; title: string; html: string }> = [];
+    const failed: Array<{ url: string; reason: string }> = [];
+
+    await Promise.all(
+      urls.map(async (url) => {
+        try {
+          const res = await fetch(url, {
+            headers: { 'user-agent': 'Mozilla/5.0 (homepage-agent-harness)' },
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (!res.ok) {
+            failed.push({ url, reason: `HTTP ${res.status}` });
+            return;
+          }
+          const raw = await res.text();
+          pages.push({ url, title: titleOf(raw, url), html: cleanHtml(raw) });
+        } catch (err) {
+          failed.push({ url, reason: String(err) });
+        }
+      }),
+    );
+
+    return { pages, failed };
   },
 };

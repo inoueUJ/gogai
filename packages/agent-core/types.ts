@@ -47,16 +47,47 @@ export interface KVStore {
   remove(key: string): Promise<void>;
 }
 
+/** 作業場に置いたページ。HTML そのものは作業場にあり、ここには場所と大きさだけがある。 */
+export interface PageRef {
+  url: string;
+  title: string;
+  /**
+   * 作業場が実際に決めた場所。resources.add() の返事から読む。
+   * 頼んだ場所ではない。API はどのファイルも /mnt/session/uploads/ の下に置き直すので、
+   * /workspace/x.html と頼むと /mnt/session/uploads/workspace/x.html になる。
+   */
+  mountPath: string;
+  /** モデルが「まず grep するか、全部読むか」を選ぶための大きさ。 */
+  bytes: number;
+}
+
+export interface GetPageHtmlResult {
+  pages: PageRef[];
+  /** 隠さずに伝える。一部が失敗したことは、モデルに要る情報。 */
+  failed: Array<{ url: string; reason: string }>;
+}
+
+/** 取ってきたページ1枚分。 */
+export interface ScrapedPage {
+  url: string;
+  title: string;
+  html: string;
+}
+
 /**
- * 本物のブラウザにしかできないこと。
+ * 本物のブラウザにしかできないこと、2つ。
  * それ以外にエージェントが要るもの（ファイルの置き場、grep、read）は、Anthropic 側の作業場が持つ。
- * 足場：ページを取ってくる getPageHtml は 5d で足す。
  */
 export interface BrowserBridge {
   getHistory(args: {
     daysToAnalyze: number;
     maxResults: number;
   }): Promise<{ sites: RawSiteMetadata[]; totalSitesSeen: number }>;
+
+  getPageHtml(args: {
+    urls: string[];
+    loadDelayMs?: number;
+  }): Promise<{ pages: ScrapedPage[]; failed: Array<{ url: string; reason: string }> }>;
 }
 
 export type RunPhase =
@@ -77,4 +108,11 @@ export interface RunCallbacks {
   /** エージェントが話した文章。流れてきた順に届く。 */
   onText?(text: string): void;
   onLog?(line: string): void;
+}
+
+export interface HomepageBuildResult {
+  code: string;
+  sessionId: string;
+  /** コードの出どころ。作業場に書かれたファイルか、最後の文章の中のコードか。 */
+  source: 'session-output' | 'message-fence';
 }

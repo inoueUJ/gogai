@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { buildHistoryDigest } from '@gogai/agent-core';
+import { buildHistoryDigest, slugifyUrl } from '@gogai/agent-core';
 
 import { fixtureHistory } from './node-bridge';
 
@@ -54,5 +54,19 @@ describe('buildHistoryDigest', () => {
     const digest = buildHistoryDigest(sites, { daysToAnalyze: 14, maxResults: 30 });
     // 4文字でおよそ1トークン。数千トークンであって、数百万ではない。
     expect(JSON.stringify(digest).length).toBeLessThan(40_000);
+  });
+});
+
+describe('slugifyUrl', () => {
+  test('www と、英数字でない文字を取り除く', () => {
+    expect(slugifyUrl('https://www.news.ycombinator.com/news')).toBe('news_ycombinator_com');
+  });
+
+  test('URL として読めなくても落ちない', () => {
+    expect(slugifyUrl('not a url')).toBe('not_a_url');
+  });
+
+  test('空の名前は返さない', () => {
+    expect(slugifyUrl('///')).toBe('page');
   });
 });
