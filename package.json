@@ -6,7 +6,8 @@
     "dev": "pnpm --filter @gogai/extension dev",
     "typecheck": "pnpm -r typecheck",
     "test": "bun test harness/",
-    "agent:run": "bun harness/run-agent.ts"
+    "agent:run": "bun harness/run-agent.ts",
+    "agent:verify": "bun harness/verify-homepage.ts"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

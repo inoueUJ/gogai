@@ -9,7 +9,17 @@ import { STORAGE_KEYS as AGENT_KEYS, type KVStore } from '@gogai/agent-core';
 export const KEYS = {
   // agent-core が覚えるもの（キー、エージェントと環境の ID、動いているセッション、送ったファイル）
   ...AGENT_KEYS,
+  homepage: 'homepageData',
+  /** 作っている様子の写し。裏が眠っている間に開いたタブが、すぐに表示するため。間をあけて保存する。 */
+  buildSnapshot: 'buildSnapshot',
 } as const;
+
+export interface Homepage {
+  /** エージェントが書いた TSX のコード。そのまま保存する。 */
+  code: string;
+  /** 作った時刻。 */
+  timestamp: string;
+}
 
 export interface Settings {
   apiKey: string | null;
@@ -38,4 +48,13 @@ export async function loadSettings(): Promise<Settings> {
 
 export async function saveSetting<K extends 'apiKey'>(key: K, value: Settings[K]): Promise<void> {
   await browser.storage.local.set({ [KEYS[key]]: value });
+}
+
+export async function loadHomepage(): Promise<Homepage | undefined> {
+  return extensionStore.get<Homepage>(KEYS.homepage);
+}
+
+export async function saveHomepage(code: string): Promise<void> {
+  const homepage: Homepage = { code, timestamp: new Date().toISOString() };
+  await extensionStore.set(KEYS.homepage, homepage);
 }

@@ -2,3 +2,8 @@ packages:
   - "apps/*"
   - "packages/*"
   - "harness"
+
+# 入れるときに自分のスクリプトを動かそうとするが、動かさないもの。
+# es5-ext のスクリプトは、メッセージを表示するだけ。sandpack-react が奥で使っている。
+allowBuilds:
+  es5-ext: false

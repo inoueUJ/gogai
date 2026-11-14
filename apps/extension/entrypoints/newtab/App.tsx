@@ -1,43 +1,29 @@
-import Anthropic from '@anthropic-ai/sdk';
 import { useCallback, useEffect, useState } from 'react';
 
-import { runHomepageBuild, type RunPhase } from '@gogai/agent-core';
-
-import { browserBridge } from '@/lib/browser-bridge';
-import { extensionStore, loadSettings, saveSetting } from '@/lib/storage';
+import { loadHomepage, loadSettings, saveSetting } from '@/lib/storage';
+import { toRenderable } from '@/lib/transpile';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
+import { HomepagePreview } from './components/HomepagePreview';
 import { btn } from './components/ui';
-
-/** 画面に残す記録の行数。 */
-const LOG_RETENTION = 40;
+import { useHomepageBuild } from './useHomepageBuild';
 
 function App() {
   const [loading, setLoading] = useState(true);
   const [apiKey, setApiKey] = useState<string | null>(null);
+  /** 変換を済ませた、表示できる形のページ。Sandpack に渡す。 */
+  const [renderedCode, setRenderedCode] = useState<string | null>(null);
 
-  const [running, setRunning] = useState(false);
-  const [phase, setPhase] = useState<RunPhase | null>(null);
-  const [detail, setDetail] = useState('');
-  const [narration, setNarration] = useState('');
-  const [logs, setLogs] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  /** エージェントが書いたページのコード。表示するのはステップ7。いまは文字のまま出す。 */
-  const [code, setCode] = useState<string | null>(null);
+  // 作る仕事は、裏の service worker がやる。このタブは、様子を聞いて写すだけ。
+  const { state, build } = useHomepageBuild((code) => setRenderedCode(toRenderable(code)));
 
-  const today = new Date().toLocaleDateString('ja-JP', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    weekday: 'long',
-  });
-
-  // 保存してあるキーを読む。読み終わるまでは何も出さない。
+  // 保存してあるキーと、前に作ったページを読む。読み終わるまでは何も出さない。
   useEffect(() => {
     (async () => {
       try {
-        const settings = await loadSettings();
+        const [settings, homepage] = await Promise.all([loadSettings(), loadHomepage()]);
         setApiKey(settings.apiKey);
+        if (homepage?.code) setRenderedCode(toRenderable(homepage.code));
       } finally {
         setLoading(false);
       }
@@ -49,90 +35,76 @@ function App() {
     setApiKey(key);
   }, []);
 
-  /**
-   * 足場：エージェントを、この新しいタブのページの中で動かしている。
-   * 作っている間にタブを閉じると止まり、後片付けも走らない。
-   * ステップ8で、裏で動く service worker に移す。
-   */
-  const build = useCallback(async () => {
-    if (!apiKey) return;
-    setRunning(true);
-    setPhase('setup');
-    setDetail('');
-    setNarration('');
-    setLogs([]);
-    setError(null);
-    setCode(null);
-
-    try {
-      // dangerouslyAllowBrowser：SDK は、ブラウザで動くとキーが他人に見える事故を心配して止める。
-      // gogai では、キーの持ち主とページを開く人が同じなので、その事故は起きない。
-      const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
-
-      const result = await runHomepageBuild({
-        client,
-        bridge: browserBridge,
-        store: extensionStore,
-        callbacks: {
-          onPhase: (p, d) => {
-            setPhase(p);
-            setDetail(d ?? '');
-          },
-          onText: (text) => setNarration((n) => n + text),
-          onLog: (line) => setLogs((l) => [...l.slice(-LOG_RETENTION), line]),
-        },
-      });
-      setCode(result.code);
-    } catch (err) {
-      setPhase('error');
-      if (err instanceof Anthropic.AuthenticationError) {
-        setError('API キーが正しくない。');
-      } else if (err instanceof Anthropic.RateLimitError) {
-        setError('呼びすぎ。少し待ってからもう一度。');
-      } else if (err instanceof Anthropic.APIError) {
-        setError(`API エラー ${err.status}：${err.message}`);
-      } else {
-        setError(String(err));
-      }
-    } finally {
-      setRunning(false);
-    }
-  }, [apiKey]);
-
   if (loading) return null;
   if (!apiKey) return <ApiKeySetup onSave={saveKey} />;
 
-  return (
-    <main style={{ maxWidth: 860, margin: '0 auto', padding: 24, textAlign: 'left' }}>
-      <h1>号外</h1>
-      <p>{today}</p>
-
-      <button style={{ ...btn, opacity: running ? 0.5 : 1 }} disabled={running} onClick={build}>
-        {running ? '作っている…' : '今日のページを作る'}
-      </button>
-      {running && <p>作っている間は、このタブを閉じないこと。</p>}
-
-      {phase && (
-        <p>
-          <strong>段階：{phase}</strong> {detail}
-        </p>
-      )}
-      {error && <p style={{ color: '#a02620' }}>{error}</p>}
-      {narration && <p style={{ whiteSpace: 'pre-wrap' }}>{narration}</p>}
-
-      {logs.length > 0 && (
-        <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, opacity: 0.75 }}>{logs.join('\n')}</pre>
-      )}
-
-      {code && (
-        <section>
-          <h2>できたページのコード（{code.length} 文字）</h2>
-          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, maxHeight: 480, overflow: 'auto' }}>
-            {code}
+  // 作っている間は、進み具合がタブ全体を使う。
+  // 足場：見た目は仮のもの。8b で、5つの段階の表示に置き換える。
+  if (state.running) {
+    return (
+      <main style={{ maxWidth: 860, margin: '0 auto', padding: 24, textAlign: 'left' }}>
+        <h1 style={{ fontSize: 26 }}>今日のページを作っている</h1>
+        <p>このタブは閉じてもよい。裏で作り続ける。</p>
+        {state.phase && (
+          <p>
+            <strong>段階：{state.phase}</strong> {state.detail}
+          </p>
+        )}
+        {state.narration && <p style={{ whiteSpace: 'pre-wrap' }}>{state.narration}</p>}
+        {state.logs.length > 0 && (
+          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, opacity: 0.75 }}>
+            {state.logs.join('\n')}
           </pre>
-        </section>
+        )}
+      </main>
+    );
+  }
+
+  // まだ1度も作っていない。
+  if (!renderedCode) {
+    return (
+      <div style={{ maxWidth: 560, margin: '14vh auto', padding: 24, fontFamily: 'system-ui' }}>
+        <h1 style={{ fontSize: 26 }}>号外</h1>
+        <p style={{ lineHeight: 1.6 }}>
+          エージェントが閲覧履歴を読み、よく見ているページを開き、今日そこに載っている内容からページを書く。
+        </p>
+        {state.error && <p style={{ color: '#a02620' }}>{state.error}</p>}
+        <button style={{ ...btn, marginTop: 16 }} onClick={() => build()}>
+          今日のページを作る
+        </button>
+      </div>
+    );
+  }
+
+  // 作ったページがある。画面いっぱいに出す。
+  return (
+    <div style={{ height: '100vh', width: '100vw' }}>
+      <div style={{ position: 'fixed', top: 20, right: 20, zIndex: 999, display: 'flex', gap: 8 }}>
+        <button style={btn} onClick={() => build()} title="いますぐ作り直す">
+          ↻ 作り直す
+        </button>
+      </div>
+      {state.error && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 20,
+            left: 20,
+            right: 160,
+            zIndex: 999,
+            padding: '10px 14px',
+            borderRadius: 6,
+            background: '#fdeceb',
+            border: '1px solid #f5c6cb',
+            color: '#a02620',
+            fontSize: 13,
+          }}
+        >
+          <b>作るのに失敗した。</b> {state.error}
+        </div>
       )}
-    </main>
+      <HomepagePreview code={renderedCode} />
+    </div>
   );
 }
 

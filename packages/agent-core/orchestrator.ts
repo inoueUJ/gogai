@@ -49,11 +49,13 @@ export interface RunOptions {
   blockedSites?: string[] | (() => Promise<string[]>);
   model?: HomepageModel;
   callbacks?: RunCallbacks;
+  /** 途中でやめるための合図。 */
+  signal?: AbortSignal;
   now?: Date;
 }
 
 export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildResult> {
-  const { client, bridge, store, callbacks } = opts;
+  const { client, bridge, store, callbacks, signal } = opts;
   const emit: Emit = {
     phase: (p, d) => callbacks?.onPhase?.(p, d),
     text: (t) => callbacks?.onText?.(t),
@@ -163,7 +165,7 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
   try {
     // 決まり1：聞き始めてから、頼む。
     // 流れは、聞き始めたあとの出来事しか届けない。先に頼むと、最初の出来事を聞き逃す。
-    const stream = await client.beta.sessions.events.stream(sessionId);
+    const stream = await client.beta.sessions.events.stream(sessionId, undefined, { signal });
 
     await client.beta.sessions.events.send(sessionId, {
       events: [
@@ -187,6 +189,8 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
     let started = false;
 
     for await (const event of stream) {
+      if (signal?.aborted) throw new Error('aborted');
+
       // 途中経過の出来事には id が無く、終わりの印にもならない。
       if (event.type === 'event_start' || event.type === 'event_delta') continue;
 
