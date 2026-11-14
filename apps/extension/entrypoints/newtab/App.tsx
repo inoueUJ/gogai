@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { BUILD_STEPS } from '@/lib/protocol';
 import { loadHomepage, loadSettings, saveSetting } from '@/lib/storage';
 import { toRenderable } from '@/lib/transpile';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
+import { BuildProgress } from './components/BuildProgress';
 import { HomepagePreview } from './components/HomepagePreview';
-import { btn } from './components/ui';
+import { btn, errorBox } from './components/ui';
 import { useHomepageBuild } from './useHomepageBuild';
 
 function App() {
@@ -13,11 +15,20 @@ function App() {
   const [apiKey, setApiKey] = useState<string | null>(null);
   /** 変換を済ませた、表示できる形のページ。Sandpack に渡す。 */
   const [renderedCode, setRenderedCode] = useState<string | null>(null);
+  /** 前のページを出したまま作り直しているとき、進み具合の画面を上にかぶせるか。 */
+  const [viewProgress, setViewProgress] = useState(false);
+  /** 閉じた失敗の知らせ。同じ知らせが、いつまでも残らないようにする。 */
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
 
   // 作る仕事は、裏の service worker がやる。このタブは、様子を聞いて写すだけ。
-  const { state, build } = useHomepageBuild((code) => setRenderedCode(toRenderable(code)));
+  const { state, build, cancel } = useHomepageBuild((code) => setRenderedCode(toRenderable(code)));
 
-  // 保存してあるキーと、前に作ったページを読む。読み終わるまでは何も出さない。
+  // 作り終わったら、ページの表示に戻る。
+  useEffect(() => {
+    if (!state.running) setViewProgress(false);
+  }, [state.running]);
+
+  // 保存してあるキーと、前に作ったページを読む。
   useEffect(() => {
     (async () => {
       try {
@@ -35,28 +46,17 @@ function App() {
     setApiKey(key);
   }, []);
 
-  if (loading) return null;
+  if (loading) return <div style={{ padding: 20, textAlign: 'center' }}>読み込み中…</div>;
   if (!apiKey) return <ApiKeySetup onSave={saveKey} />;
 
-  // 作っている間は、進み具合がタブ全体を使う。
-  // 足場：見た目は仮のもの。8b で、5つの段階の表示に置き換える。
-  if (state.running) {
+  // 戻れるページが無いときは、作っている様子がタブ全体を使う。
+  if (state.running && (!renderedCode || viewProgress)) {
     return (
-      <main style={{ maxWidth: 860, margin: '0 auto', padding: 24, textAlign: 'left' }}>
-        <h1 style={{ fontSize: 26 }}>今日のページを作っている</h1>
-        <p>このタブは閉じてもよい。裏で作り続ける。</p>
-        {state.phase && (
-          <p>
-            <strong>段階：{state.phase}</strong> {state.detail}
-          </p>
-        )}
-        {state.narration && <p style={{ whiteSpace: 'pre-wrap' }}>{state.narration}</p>}
-        {state.logs.length > 0 && (
-          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, opacity: 0.75 }}>
-            {state.logs.join('\n')}
-          </pre>
-        )}
-      </main>
+      <BuildProgress
+        state={state}
+        onCancel={cancel}
+        onBack={renderedCode ? () => setViewProgress(false) : undefined}
+      />
     );
   }
 
@@ -65,44 +65,92 @@ function App() {
     return (
       <div style={{ maxWidth: 560, margin: '14vh auto', padding: 24, fontFamily: 'system-ui' }}>
         <h1 style={{ fontSize: 26 }}>号外</h1>
-        <p style={{ lineHeight: 1.6 }}>
+        <p style={{ color: '#555', lineHeight: 1.6 }}>
           エージェントが閲覧履歴を読み、よく見ているページを開き、今日そこに載っている内容からページを書く。
         </p>
-        {state.error && <p style={{ color: '#a02620' }}>{state.error}</p>}
-        <button style={{ ...btn, marginTop: 16 }} onClick={() => build()}>
-          今日のページを作る
-        </button>
+        {state.error && (
+          <div style={{ ...errorBox, margin: '16px 0', padding: 12, borderRadius: 4 }}>{state.error}</div>
+        )}
+        <div style={{ display: 'flex', gap: 12, marginTop: 16 }}>
+          <button style={btn} onClick={() => build()}>
+            今日のページを作る
+          </button>
+        </div>
       </div>
     );
   }
+
+  const showError = state.error && dismissedError !== state.error;
 
   // 作ったページがある。画面いっぱいに出す。
   return (
     <div style={{ height: '100vh', width: '100vw' }}>
       <div style={{ position: 'fixed', top: 20, right: 20, zIndex: 999, display: 'flex', gap: 8 }}>
-        <button style={btn} onClick={() => build()} title="いますぐ作り直す">
-          ↻ 作り直す
-        </button>
+        {state.running ? (
+          // 裏で作っている最中（このタブから、別のタブから、どちらでも）。
+          // いまのページを見たまま、進み具合ものぞけるようにする。
+          <button
+            style={{ ...btn, backgroundColor: '#0a7', display: 'flex', alignItems: 'center', gap: 8 }}
+            onClick={() => setViewProgress(true)}
+            title="進み具合を見る"
+          >
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: 'white',
+                animation: 'hb-pulse 1.2s ease-in-out infinite',
+              }}
+            />
+            作っている… {Math.min(state.stepIndex + 1, BUILD_STEPS.length)}/{BUILD_STEPS.length}
+          </button>
+        ) : (
+          <button style={btn} onClick={() => build()} title="いますぐ作り直す">
+            ↻ 作り直す
+          </button>
+        )}
       </div>
-      {state.error && (
+
+      {showError && (
         <div
           style={{
+            ...errorBox,
             position: 'fixed',
             top: 20,
             left: 20,
-            right: 160,
+            right: 260,
             zIndex: 999,
             padding: '10px 14px',
             borderRadius: 6,
-            background: '#fdeceb',
-            border: '1px solid #f5c6cb',
-            color: '#a02620',
-            fontSize: 13,
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 12,
           }}
         >
-          <b>作るのに失敗した。</b> {state.error}
+          <span style={{ flex: 1 }}>
+            <b>作るのに失敗した。</b> {state.error}
+          </span>
+          <button style={{ ...btn, padding: '4px 10px', backgroundColor: '#a02620' }} onClick={() => build()}>
+            もう一度
+          </button>
+          <button
+            onClick={() => setDismissedError(state.error)}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: '#a02620',
+              cursor: 'pointer',
+              fontSize: 16,
+              lineHeight: 1,
+            }}
+            title="閉じる"
+          >
+            ✕
+          </button>
         </div>
       )}
+
       <HomepagePreview code={renderedCode} />
     </div>
   );

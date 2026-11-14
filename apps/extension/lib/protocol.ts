@@ -56,11 +56,11 @@ export type BuildMsg =
  * stepper.
  */
 export const BUILD_STEPS: { label: string; phases: RunPhase[] }[] = [
-  { label: "Preparing agent", phases: ["setup", "session-create"] },
-  { label: "Reading your history", phases: ["history"] },
-  { label: "Opening pages in your browser", phases: ["scraping"] },
-  { label: "Analyzing pages", phases: ["analyzing"] },
-  { label: "Writing your homepage", phases: ["writing", "cleanup", "done"] },
+  { label: "エージェントの準備", phases: ["setup", "session-create"] },
+  { label: "履歴を読む", phases: ["history"] },
+  { label: "ブラウザでページを開く", phases: ["scraping"] },
+  { label: "ページを読む", phases: ["analyzing"] },
+  { label: "ページを書く", phases: ["writing", "cleanup", "done"] },
 ];
 
 /** Which step a phase belongs to, or `undefined` if it shouldn't move the stepper. */
