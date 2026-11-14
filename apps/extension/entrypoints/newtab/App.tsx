@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import {
   buildHistoryDigest,
+  DEFAULTS,
   type GetHistoryResult,
   type RawSiteMetadata,
 } from '@gogai/agent-core';
@@ -13,9 +14,8 @@ import { loadSettings, saveSetting } from '@/lib/storage';
 import { ApiKeySetup } from './components/ApiKeySetup';
 import { btn } from './components/ui';
 
-/** 足場：何日分を見るか。タリさんは既定値を schemas.ts に置いている（ステップ5）。 */
-const DAYS_TO_ANALYZE = 14;
-const MAX_RESULTS = 30;
+const DAYS_TO_ANALYZE = DEFAULTS.daysToAnalyze;
+const MAX_RESULTS = DEFAULTS.maxResults;
 
 /**
  * 足場：Claude に1回だけ質問する。ステップ5でエージェントに置き換えるときに消す。

@@ -11,6 +11,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.110.0"
+  },
   "devDependencies": {
     "typescript": "^5.9.3"
   }

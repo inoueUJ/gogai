@@ -24,3 +24,12 @@ web-ext.config.ts
 *.njsproj
 *.sln
 *.sw?
+
+# 秘密のもの。harness 用の Anthropic のキーはここに置く
+.env
+.env.*
+!.env.example
+
+# harness が作るもの（覚えておくエージェントと環境の ID、できたページ）
+.agent-state.json
+harness/out/

@@ -1,8 +1,5 @@
+import { DEFAULTS } from './schemas';
 import type { GetHistoryResult, RawSiteMetadata, SiteDigest } from './types';
-
-/** 足場：タリさんはこの数字を schemas.ts に置いている。ステップ5で引っ越す。 */
-/** 1サイトにつき、タイトルを何本まで残すか。 */
-const SAMPLE_TITLES = 5;
 
 /**
  * 生の履歴を、1回で送れる大きさに縮める。
@@ -24,7 +21,7 @@ export function buildHistoryDigest(
     pages: site.uniquePages,
     lastVisit: new Date(site.lastVisitTime).toISOString(),
     score: Number(site.relevanceScore.toFixed(3)),
-    sampleTitles: site.titles.slice(0, SAMPLE_TITLES),
+    sampleTitles: site.titles.slice(0, DEFAULTS.sampleTitles),
   }));
 
   return {

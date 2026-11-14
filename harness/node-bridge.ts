@@ -4,7 +4,43 @@
  *
  * これは試すための道具で、本番の代わりではない。
  */
-import type { RawSiteMetadata } from '@gogai/agent-core';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import type { BrowserBridge, KVStore, RawSiteMetadata } from '@gogai/agent-core';
+
+/** harness が覚えておくもの（エージェントと環境の ID）の置き場。このスクリプトの隣に作る。 */
+export const STATE_PATH = join(import.meta.dir, '.agent-state.json');
+
+/** KVStore の、JSON ファイル版。拡張機能では chrome.storage.local がこの役をする。 */
+export class FileKVStore implements KVStore {
+  constructor(private readonly path: string) {}
+
+  private read(): Record<string, unknown> {
+    if (!existsSync(this.path)) return {};
+    try {
+      return JSON.parse(readFileSync(this.path, 'utf-8'));
+    } catch {
+      return {};
+    }
+  }
+
+  async get<T>(key: string): Promise<T | undefined> {
+    return this.read()[key] as T | undefined;
+  }
+
+  async set(key: string, value: unknown): Promise<void> {
+    const data = this.read();
+    data[key] = value;
+    writeFileSync(this.path, JSON.stringify(data, null, 2));
+  }
+
+  async remove(key: string): Promise<void> {
+    const data = this.read();
+    delete data[key];
+    writeFileSync(this.path, JSON.stringify(data, null, 2));
+  }
+}
 
 /** 拡張機能の lib/history.ts が chrome.history から作るものの、代役。 */
 export function fixtureHistory(now = Date.now()): RawSiteMetadata[] {
@@ -40,3 +76,11 @@ export function fixtureHistory(now = Date.now()): RawSiteMetadata[] {
     ),
   ];
 }
+
+/** BrowserBridge の、にせもの版。本物は拡張機能が chrome.history で用意する。 */
+export const nodeBridge: BrowserBridge = {
+  async getHistory() {
+    const sites = fixtureHistory();
+    return { sites, totalSitesSeen: sites.length };
+  },
+};
