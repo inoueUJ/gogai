@@ -18,11 +18,13 @@
     "@anthropic-ai/sdk": "^0.110.0",
     "@gogai/agent-core": "workspace:*",
     "react": "^19.2.4",
-    "react-dom": "^19.2.4"
+    "react-dom": "^19.2.4",
+    "sanitize-html": "^2.18.2"
   },
   "devDependencies": {
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
+    "@types/sanitize-html": "^2.16.2",
     "@wxt-dev/module-react": "^1.1.5",
     "typescript": "^5.9.3",
     "web-ext": "^10.5.0",

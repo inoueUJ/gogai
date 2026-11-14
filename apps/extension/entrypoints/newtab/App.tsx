@@ -1,66 +1,29 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { useCallback, useEffect, useState } from 'react';
 
-import {
-  buildHistoryDigest,
-  DEFAULTS,
-  type GetHistoryResult,
-  type RawSiteMetadata,
-} from '@gogai/agent-core';
+import { runHomepageBuild, type RunPhase } from '@gogai/agent-core';
 
-import { getHistorySites } from '@/lib/history';
-import { loadSettings, saveSetting } from '@/lib/storage';
+import { browserBridge } from '@/lib/browser-bridge';
+import { extensionStore, loadSettings, saveSetting } from '@/lib/storage';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
 import { btn } from './components/ui';
 
-const DAYS_TO_ANALYZE = DEFAULTS.daysToAnalyze;
-const MAX_RESULTS = DEFAULTS.maxResults;
-
-/**
- * 足場：Claude に1回だけ質問する。ステップ5でエージェントに置き換えるときに消す。
- */
-async function askClaude(apiKey: string, digest: GetHistoryResult) {
-  // dangerouslyAllowBrowser：SDK は、ブラウザで動くとキーが他人に見える事故を心配して止める。
-  // gogai では、キーの持ち主とページを開く人が同じなので、その事故は起きない。
-  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
-
-  const response = await client.messages.create({
-    model: 'claude-sonnet-5-5',
-    max_tokens: 16000,
-    messages: [
-      {
-        role: 'user',
-        content:
-          '次の JSON は、ある人の閲覧履歴を、サイトごとにまとめて上位だけ残したものです。' +
-          'totalSitesSeen は、削る前のサイトの数です。' +
-          'この人が最近何に関心を持っているかを、日本語で3文以内で教えてください。\n\n' +
-          JSON.stringify(digest),
-      },
-    ],
-  });
-
-  const text = response.content
-    .map((block) => (block.type === 'text' ? block.text : ''))
-    .join('');
-
-  return {
-    text: response.stop_reason === 'refusal' ? 'Claude がこの依頼を断った。' : text,
-    inputTokens: response.usage.input_tokens,
-    outputTokens: response.usage.output_tokens,
-  };
-}
-
-type Answer = Awaited<ReturnType<typeof askClaude>>;
+/** 画面に残す記録の行数。 */
+const LOG_RETENTION = 40;
 
 function App() {
   const [loading, setLoading] = useState(true);
   const [apiKey, setApiKey] = useState<string | null>(null);
-  const [sites, setSites] = useState<RawSiteMetadata[]>([]);
-  const [totalSitesSeen, setTotalSitesSeen] = useState(0);
-  const [asking, setAsking] = useState(false);
-  const [answer, setAnswer] = useState<Answer | null>(null);
+
+  const [running, setRunning] = useState(false);
+  const [phase, setPhase] = useState<RunPhase | null>(null);
+  const [detail, setDetail] = useState('');
+  const [narration, setNarration] = useState('');
+  const [logs, setLogs] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** エージェントが書いたページのコード。表示するのはステップ7。いまは文字のまま出す。 */
+  const [code, setCode] = useState<string | null>(null);
 
   const today = new Date().toLocaleDateString('ja-JP', {
     year: 'numeric',
@@ -81,31 +44,47 @@ function App() {
     })();
   }, []);
 
-  useEffect(() => {
-    getHistorySites(DAYS_TO_ANALYZE, MAX_RESULTS).then(({ sites, totalSitesSeen }) => {
-      setSites(sites);
-      setTotalSitesSeen(totalSitesSeen);
-    });
-  }, []);
-
   const saveKey = useCallback(async (key: string) => {
     await saveSetting('apiKey', key);
     setApiKey(key);
   }, []);
 
-  const ask = useCallback(async () => {
+  /**
+   * 足場：エージェントを、この新しいタブのページの中で動かしている。
+   * 作っている間にタブを閉じると止まり、後片付けも走らない。
+   * ステップ8で、裏で動く service worker に移す。
+   */
+  const build = useCallback(async () => {
     if (!apiKey) return;
-    setAsking(true);
+    setRunning(true);
+    setPhase('setup');
+    setDetail('');
+    setNarration('');
+    setLogs([]);
     setError(null);
+    setCode(null);
+
     try {
-      // 送る前に縮める。画面の一覧は、縮める前のものをそのまま出している。
-      const digest = buildHistoryDigest(sites, {
-        daysToAnalyze: DAYS_TO_ANALYZE,
-        maxResults: MAX_RESULTS,
-        totalSitesSeen,
+      // dangerouslyAllowBrowser：SDK は、ブラウザで動くとキーが他人に見える事故を心配して止める。
+      // gogai では、キーの持ち主とページを開く人が同じなので、その事故は起きない。
+      const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+
+      const result = await runHomepageBuild({
+        client,
+        bridge: browserBridge,
+        store: extensionStore,
+        callbacks: {
+          onPhase: (p, d) => {
+            setPhase(p);
+            setDetail(d ?? '');
+          },
+          onText: (text) => setNarration((n) => n + text),
+          onLog: (line) => setLogs((l) => [...l.slice(-LOG_RETENTION), line]),
+        },
       });
-      setAnswer(await askClaude(apiKey, digest));
+      setCode(result.code);
     } catch (err) {
+      setPhase('error');
       if (err instanceof Anthropic.AuthenticationError) {
         setError('API キーが正しくない。');
       } else if (err instanceof Anthropic.RateLimitError) {
@@ -116,39 +95,43 @@ function App() {
         setError(String(err));
       }
     } finally {
-      setAsking(false);
+      setRunning(false);
     }
-  }, [apiKey, sites, totalSitesSeen]);
+  }, [apiKey]);
 
   if (loading) return null;
   if (!apiKey) return <ApiKeySetup onSave={saveKey} />;
 
   return (
-    <main>
+    <main style={{ maxWidth: 860, margin: '0 auto', padding: 24, textAlign: 'left' }}>
       <h1>号外</h1>
       <p>{today}</p>
-      <button style={{ ...btn, opacity: asking ? 0.5 : 1 }} disabled={asking} onClick={ask}>
-        {asking ? '考え中…' : 'Claude に聞く'}
+
+      <button style={{ ...btn, opacity: running ? 0.5 : 1 }} disabled={running} onClick={build}>
+        {running ? '作っている…' : '今日のページを作る'}
       </button>
+      {running && <p>作っている間は、このタブを閉じないこと。</p>}
+
+      {phase && (
+        <p>
+          <strong>段階：{phase}</strong> {detail}
+        </p>
+      )}
       {error && <p style={{ color: '#a02620' }}>{error}</p>}
-      {answer && (
+      {narration && <p style={{ whiteSpace: 'pre-wrap' }}>{narration}</p>}
+
+      {logs.length > 0 && (
+        <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, opacity: 0.75 }}>{logs.join('\n')}</pre>
+      )}
+
+      {code && (
         <section>
-          <p>{answer.text}</p>
-          <small>
-            送った量 {answer.inputTokens} トークン／返ってきた量 {answer.outputTokens} トークン
-          </small>
+          <h2>できたページのコード（{code.length} 文字）</h2>
+          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, maxHeight: 480, overflow: 'auto' }}>
+            {code}
+          </pre>
         </section>
       )}
-      <ol>
-        {sites.map((site) => (
-          <li key={site.domain}>
-            <strong>{site.domain}</strong>　点数 {site.relevanceScore.toFixed(3)}／
-            {site.totalVisits}回／{site.uniquePages}ページ
-            <br />
-            <small>{site.titles.slice(0, 3).join(' ・ ')}</small>
-          </li>
-        ))}
-      </ol>
     </main>
   );
 }
