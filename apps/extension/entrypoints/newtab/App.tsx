@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { DEFAULT_BLOCKED_SITES, DEFAULT_MODEL, type HomepageModel } from '@gogai/agent-core';
 
-import { BUILD_STEPS } from '@/lib/protocol';
+import { BUILD_STEPS, type ReplaceKeyRequest, type ReplaceKeyResult } from '@/lib/protocol';
 import { KEYS, extensionStore, loadHomepage, loadSettings, saveSetting } from '@/lib/storage';
 import { toRenderable } from '@/lib/transpile';
 
@@ -64,6 +64,22 @@ function App() {
   const saveKey = useCallback(async (key: string) => {
     await saveSetting('apiKey', key);
     setApiKey(key);
+  }, []);
+
+  // キーの入れ替えは、裏に頼む。途中のセッションの持ち主は裏なので、片付けも裏がやる。
+  const replaceKey = useCallback(async (key: string): Promise<ReplaceKeyResult> => {
+    const request: ReplaceKeyRequest = { kind: 'replaceApiKey', key };
+    try {
+      const result = (await browser.runtime.sendMessage(request)) as ReplaceKeyResult | undefined;
+      if (!result) return { ok: false, error: '裏から返事が無かった。前のキーのままにした。' };
+      if (result.ok) {
+        setApiKey(key);
+        setResumable(null); // 途中のセッションは、もう忘れた。
+      }
+      return result;
+    } catch (err) {
+      return { ok: false, error: `裏に頼めなかった（${err instanceof Error ? err.message : String(err)}）。` };
+    }
   }, []);
 
   // 注文とサイトの一覧は、ページの中身を決める。だから保存したら、すぐ作り直す。
@@ -208,6 +224,8 @@ function App() {
         <SettingsModal
           initialPrompt={systemPrompt}
           blockedSites={blockedSites}
+          apiKey={apiKey}
+          onReplaceKey={replaceKey}
           model={model}
           onChangeModel={changeModel}
           autoRebuild={autoRebuild}

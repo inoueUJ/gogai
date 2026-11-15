@@ -516,3 +516,45 @@ async function deleteSessionWhenSettled(client: Anthropic, sessionId: string): P
   }
   await client.beta.sessions.delete(sessionId);
 }
+
+// ---------------------------------------------------------------------------
+// 取り残されたものの片付け（API キーを入れ替えるとき）
+// ---------------------------------------------------------------------------
+
+export interface Leftovers {
+  /** 途中で止まったままのセッション。 */
+  sessionId?: string;
+  /** 送ったまま消していないページのファイル。 */
+  fileIds: string[];
+}
+
+/**
+ * 前の仕事が残したセッションとファイルを消す。決まり4の、あと始末。
+ *
+ * 渡す client は、それを作ったときのキーのもの。別のキーからは見えないので消せない。
+ * 覚えている ID には触らない。忘れるのは、呼ぶ側の仕事。
+ * （この関数が遅れて終わっても、そのあいだに始まった新しい仕事の ID を消さないため。）
+ *
+ * 消せなかったものを、理由と一緒に返す。全部消せたら、空。
+ */
+export async function deleteLeftovers(client: Anthropic, leftovers: Leftovers): Promise<string[]> {
+  const failed: string[] = [];
+  const attempt = async (label: string, run: () => Promise<unknown>) => {
+    try {
+      await run();
+    } catch (err) {
+      // 404 は「もう無い」。消したかったものが無いのだから、成功と同じ。
+      if ((err as { status?: number }).status === 404) return;
+      failed.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  await Promise.all(
+    leftovers.fileIds.map((id) => attempt(`file ${id}`, () => client.beta.files.delete(id))),
+  );
+  const { sessionId } = leftovers;
+  if (sessionId) {
+    await attempt(`session ${sessionId}`, () => deleteSessionWhenSettled(client, sessionId));
+  }
+  return failed;
+}

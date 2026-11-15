@@ -1,10 +1,23 @@
 import { useState } from "react";
 import { MODEL_CHOICES, normalizeBlockList, type HomepageModel } from "@gogai/agent-core";
+import { looksLikeApiKey, maskApiKey } from "@/lib/api-key";
+import type { ReplaceKeyResult } from "@/lib/protocol";
 import { btn } from "./ui";
+
+/** 入れ替えの結果を、画面に出す1文にする。 */
+function describeReplaced(result: ReplaceKeyResult): string {
+  if (!result.ok) return result.error;
+  if (result.leftovers === "deleted") return "入れ替えた。前のキーで残っていたセッションとファイルも消した。";
+  if (result.leftovers === "failed")
+    return "入れ替えた。ただし、前のキーで残っていたセッションかファイルを消せなかった。前のキーの Console で確かめる。";
+  return "入れ替えた。次に作るときから、新しいキーを使う。";
+}
 
 export function SettingsModal({
   initialPrompt,
   blockedSites,
+  apiKey,
+  onReplaceKey,
   model,
   onChangeModel,
   autoRebuild,
@@ -14,6 +27,9 @@ export function SettingsModal({
 }: {
   initialPrompt: string;
   blockedSites: string[];
+  apiKey: string;
+  /** キーは、ほかの設定と別に、その場で入れ替える。キーを変えるだけで作り直し（料金）にならないように。 */
+  onReplaceKey: (key: string) => Promise<ReplaceKeyResult>;
   model: HomepageModel;
   onChangeModel: (next: HomepageModel) => void;
   autoRebuild: boolean;
@@ -23,6 +39,20 @@ export function SettingsModal({
 }) {
   const [draft, setDraft] = useState(initialPrompt);
   const [blockedDraft, setBlockedDraft] = useState(blockedSites.join("\n"));
+  const [keyDraft, setKeyDraft] = useState("");
+  const [replacing, setReplacing] = useState(false);
+  const [keyResult, setKeyResult] = useState<ReplaceKeyResult | null>(null);
+  const keyInvalid = keyDraft.trim() !== "" && !looksLikeApiKey(keyDraft);
+  const canReplace = looksLikeApiKey(keyDraft) && !replacing;
+
+  const replaceKey = async () => {
+    setReplacing(true);
+    setKeyResult(null);
+    const result = await onReplaceKey(keyDraft.trim());
+    setKeyResult(result);
+    if (result.ok) setKeyDraft("");
+    setReplacing(false);
+  };
 
   return (
     <div
@@ -103,6 +133,40 @@ export function SettingsModal({
         <p style={{ color: "#888", fontSize: 12, margin: "6px 0 0" }}>
           入れておくと、1日に1回、朝の分を裏で作る（朝5時から12時の間で、Chrome が最初に開いているとき）。
           次に開くタブに、新しいページが出る。API キーの料金がかかる。
+        </p>
+        <label style={{ display: "block", marginTop: 16, color: "#333", fontSize: 14 }}>
+          Anthropic の API キー{" "}
+          <span style={{ color: "#888", fontFamily: "ui-monospace, monospace" }}>（いま：{maskApiKey(apiKey)}）</span>
+          <span style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <input
+              type="password"
+              value={keyDraft}
+              onChange={(e) => setKeyDraft(e.target.value)}
+              placeholder="新しいキー（sk-ant-...）"
+              autoComplete="off"
+              aria-describedby="api-key-help"
+              style={{ flex: 1, minWidth: 0, boxSizing: "border-box", padding: 10, fontSize: 14, borderRadius: 4, border: `1px solid ${keyInvalid ? "#c0392b" : "#ddd"}`, fontFamily: "ui-monospace, monospace" }}
+            />
+            <button
+              type="button"
+              onClick={replaceKey}
+              disabled={!canReplace}
+              style={{ ...btn, backgroundColor: "#555", opacity: canReplace ? 1 : 0.5, whiteSpace: "nowrap" }}
+            >
+              {replacing ? "確かめている…" : "キーを入れ替える"}
+            </button>
+          </span>
+        </label>
+        <p
+          id="api-key-help"
+          role="status"
+          style={{ color: keyInvalid || (keyResult && !keyResult.ok) ? "#c0392b" : "#888", fontSize: 12, margin: "6px 0 0" }}
+        >
+          {keyInvalid
+            ? "Anthropic のキーの形ではない。キーは sk-ant- で始まる。"
+            : keyResult
+              ? describeReplaced(keyResult)
+              : "押すと、新しいキーが使えるかを確かめてから入れ替える。作り直しはしない。作っている最中なら、その仕事はやめる。"}
         </p>
         <div style={{ display: "flex", gap: 12, marginTop: 20, justifyContent: "flex-end" }}>
           <button

@@ -1,5 +1,5 @@
 import { BuildManager } from '@/lib/build-manager';
-import { AGENT_PORT } from '@/lib/protocol';
+import { AGENT_PORT, type ReplaceKeyRequest } from '@/lib/protocol';
 
 /**
  * service worker が、作る仕事の持ち主。
@@ -17,6 +17,19 @@ export default defineBackground(() => {
 
   browser.runtime.onConnect.addListener((port) => {
     if (port.name === AGENT_PORT) manager.attach(port);
+  });
+
+  // API キーの入れ替え。1回聞いて、1回答える。
+  // キーを入れ替えると、履歴とページの送り先が、そのキーの持ち主の所に変わる。
+  // だから、頼んできたのが拡張機能自身のページ（新しいタブ）のときだけ受ける。
+  // ほかのサイトに入れた scraper からの頼みは、同じ onMessage に届くが、ここで断る。
+  const ownOrigin = browser.runtime.getURL('');
+  browser.runtime.onMessage.addListener((raw, sender, sendResponse) => {
+    const msg = raw as Partial<ReplaceKeyRequest> | null;
+    if (msg?.kind !== 'replaceApiKey' || typeof msg.key !== 'string') return;
+    if (sender.id !== browser.runtime.id || !sender.url?.startsWith(ownOrigin)) return;
+    void manager.replaceApiKey(msg.key).then(sendResponse);
+    return true; // あとで答える、という印。これが無いと、答える前に線が閉じる。
   });
 
   // 1分は、chrome.alarms が許す一番短い間隔。止まったあとの保険と、朝の自動作成の確かめには十分。

@@ -182,6 +182,21 @@ try {
   const error = started.find((m) => m.kind === "error");
   check("startBuild with no API key reports an error", /API キー/.test(error?.message ?? ""), error?.message);
 
+  // ---- 4b. にせのキーへの入れ替えは断られ、保存は変わらない ------------------
+  // Anthropic に、にせのキーで1回だけ聞く（料金はかからない）。通信が無いと、この確かめは失敗する。
+  const replaced = await page.evaluate<string>(`
+    (async () => {
+      const result = await chrome.runtime.sendMessage({ kind: "replaceApiKey", key: "sk-ant-not-a-real-key" });
+      const { apiKey } = await chrome.storage.local.get("apiKey");
+      return JSON.stringify({ result, saved: apiKey ?? null });
+    })()
+  `).then((raw) => JSON.parse(raw) as { result?: { ok: boolean; error?: string }; saved: string | null });
+  check(
+    "replaceApiKey rejects a key Anthropic refuses and saves nothing",
+    replaced.result?.ok === false && replaced.saved === null,
+    replaced.result?.error?.slice(0, 60),
+  );
+
   // ---- 5. chrome.history is readable ---------------------------------------
   const domains = await page.evaluate<string[]>(`
     (async () => {

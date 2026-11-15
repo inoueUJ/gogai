@@ -68,3 +68,23 @@ export function stepForPhase(phase: RunPhase): number | undefined {
   const i = BUILD_STEPS.findIndex((step) => step.phases.includes(phase));
   return i === -1 ? undefined : i;
 }
+
+// ---------------------------------------------------------------------------
+// API キーの入れ替え
+// ---------------------------------------------------------------------------
+// 進み具合を流す線（AGENT_PORT）ではなく、1回聞いて1回答えるだけの runtime.sendMessage を使う。
+
+/** page → worker */
+export interface ReplaceKeyRequest {
+  kind: "replaceApiKey";
+  key: string;
+}
+
+/** worker → page */
+export type ReplaceKeyResult =
+  | {
+      ok: true;
+      /** 前のキーで作ったセッションやファイルが残っていたか。残っていたなら、消せたか。 */
+      leftovers: "none" | "deleted" | "failed";
+    }
+  | { ok: false; error: string };

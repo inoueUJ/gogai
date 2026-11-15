@@ -1,10 +1,12 @@
 import { useState } from 'react';
 
+import { looksLikeApiKey } from '@/lib/api-key';
+
 import { btn } from './ui';
 
 export function ApiKeySetup({ onSave }: { onSave: (key: string) => void }) {
   const [value, setValue] = useState('');
-  const valid = value.trim().startsWith('sk-ant-');
+  const valid = looksLikeApiKey(value);
 
   return (
     <div style={{ maxWidth: 520, margin: '12vh auto', padding: 24, fontFamily: 'system-ui' }}>

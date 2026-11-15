@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 
-import { runHomepageBuild, type RunPhase } from '@gogai/agent-core';
+import { deleteLeftovers, runHomepageBuild, type RunPhase } from '@gogai/agent-core';
 
 import { shouldAutoRebuild } from './auto-rebuild';
 import { browserBridge } from './browser-bridge';
@@ -11,8 +11,16 @@ import {
   type BuildMsg,
   type BuildState,
   type PageMsg,
+  type ReplaceKeyResult,
 } from './protocol';
-import { KEYS, extensionStore, loadHomepage, loadSettings, saveHomepage } from './storage';
+import {
+  KEYS,
+  extensionStore,
+  loadHomepage,
+  loadSettings,
+  saveHomepage,
+  saveSetting,
+} from './storage';
 
 type Port = Parameters<Parameters<typeof browser.runtime.onConnect.addListener>[0]>[0];
 
@@ -28,6 +36,11 @@ const SNAPSHOT_THROTTLE_MS = 2_000;
 /** あとから開いたタブに、文章の全部は要らない。動いているとわかる分だけでよい。 */
 const NARRATION_STORAGE_CAP = 2_000;
 
+/** 新しいキーを確かめる呼び出しを、待つ長さ。 */
+const KEY_CHECK_TIMEOUT_MS = 15_000;
+/** 前のキーでの片付けを、待つ長さ。過ぎたら「消せなかった」として先に進む。 */
+const LEFTOVER_CLEANUP_BUDGET_MS = 30_000;
+
 /**
  * ただ1つの「作る仕事」の持ち主。
  * runHomepageBuild を service worker の中で動かし、いまの様子を持ち、
@@ -41,6 +54,10 @@ export class BuildManager {
   private readonly ports = new Set<Port>();
   private controller: AbortController | null = null;
   private running = false;
+  /** いまの仕事が、片付けまで終わったら果たされる約束。作っていなければ null。 */
+  private settled: Promise<void> | null = null;
+  /** API キーを入れ替えている最中。この間は、新しい仕事を始めない。 */
+  private replacing = false;
   private keepalive: ReturnType<typeof setInterval> | null = null;
   private lastSnapshotAt = 0;
   private snapshotTimer: ReturnType<typeof setTimeout> | null = null;
@@ -90,6 +107,7 @@ export class BuildManager {
    * 「作っている」の印が、これらが重なって走るのを防ぐ。
    */
   async tick() {
+    if (this.replacing) return;
     if (this.running) {
       // 作っている最中だが、裏はいま起きたばかりかもしれない。起こし続ける仕組みが動いているようにする。
       this.startKeepalive();
@@ -136,6 +154,10 @@ export class BuildManager {
   // ---- 作る ----------------------------------------------------------------
 
   async startBuild(opts: { resume?: boolean } = {}) {
+    if (this.replacing) {
+      console.log('[BuildManager] startBuild は無視した。API キーを入れ替えている最中');
+      return;
+    }
     if (this.running) {
       console.log('[BuildManager] startBuild は無視した。もう作っている最中');
       return; // 同時に走るのは1つだけ。2つ目の「作り始めて」は、いまの様子を見るだけになる。
@@ -146,6 +168,8 @@ export class BuildManager {
     // 印を立てるのが loadSettings のあとだと、それぞれが自分のセッションを始めてしまう。
     this.running = true;
     this.controller = new AbortController();
+    let markSettled!: () => void;
+    this.settled = new Promise<void>((resolve) => (markSettled = resolve));
 
     try {
       const { apiKey, systemPrompt, model } = await loadSettings();
@@ -204,12 +228,101 @@ export class BuildManager {
     } finally {
       this.running = false;
       this.controller = null;
+      this.settled = null;
       this.stopKeepalive();
+      markSettled();
     }
   }
 
   cancel() {
     this.controller?.abort();
+  }
+
+  // ---- API キーを入れ替える -------------------------------------------------
+
+  /**
+   * API キーを入れ替える。順番に意味がある。
+   *
+   * 1. 新しいキーが使えるかを、先に確かめる。打ち間違いのキーで、動いているキーを上書きしない。
+   * 2. 作っている最中なら、やめて、片付けが終わるのを待つ。その片付けは、前のキーで走る。
+   * 3. 覚えている「途中のセッション」と「送ったファイル」の ID を忘れ、新しいキーを保存する。
+   *    新しいキーが別の workspace のものなら、その ID は見えない。
+   *    残しておくと、目覚ましが毎分、見えないセッションを再開しようとして失敗し続ける。
+   * 4. 忘れた ID の中身を、前のキーで消してみる（決まり4）。前のキーがもう無効なら、消せない。
+   *
+   * エージェントと環境の ID は、そのままにする。setup.ts が毎回「まだ見えるか」を確かめ、
+   * 見えなければ作り直す。ここで消すと、同じ workspace のキーだったときに二重にできる。
+   */
+  async replaceApiKey(newKey: string): Promise<ReplaceKeyResult> {
+    if (this.replacing) return { ok: false, error: 'いま入れ替えている最中。' };
+    this.replacing = true;
+    this.startKeepalive();
+    try {
+      // 1. モデルの一覧を1件だけ聞く。料金のかからない呼び出しで、キーが使えるかがわかる。
+      const next = new Anthropic({
+        apiKey: newKey,
+        dangerouslyAllowBrowser: true,
+        maxRetries: 0,
+        timeout: KEY_CHECK_TIMEOUT_MS,
+      });
+      try {
+        await next.models.list({ limit: 1 });
+      } catch (err) {
+        const rejected =
+          err instanceof Anthropic.APIError && (err.status === 401 || err.status === 403);
+        return {
+          ok: false,
+          error: rejected
+            ? 'このキーは Anthropic に断られた。打ち間違いか、もう無効になっている。前のキーのままにした。'
+            : `キーを確かめられなかった（${err instanceof Error ? err.message : String(err)}）。前のキーのままにした。`,
+        };
+      }
+
+      // 2.
+      if (this.running) {
+        const settled = this.settled;
+        this.cancel();
+        await settled;
+      }
+
+      // 3.
+      const [{ apiKey: oldKey }, sessionId, fileIds] = await Promise.all([
+        loadSettings(),
+        extensionStore.get<string>(KEYS.activeSessionId),
+        extensionStore.get<string[]>(KEYS.uploadedFileIds),
+      ]);
+      await Promise.all([
+        extensionStore.remove(KEYS.activeSessionId),
+        extensionStore.remove(KEYS.uploadedFileIds),
+      ]);
+      await saveSetting('apiKey', newKey);
+      console.log('[BuildManager] API キーを入れ替えた');
+
+      // 4.
+      const leftovers = { sessionId, fileIds: fileIds ?? [] };
+      if (!leftovers.sessionId && leftovers.fileIds.length === 0) {
+        return { ok: true, leftovers: 'none' };
+      }
+      // 消せるのは、作ったときのキーだけ。だから新しいキーではなく、前のキーを使う。
+      const failed = await this.cleanUpWith(oldKey ?? newKey, leftovers);
+      if (failed.length) console.warn('[BuildManager] 前のキーで消せなかった', failed);
+      return { ok: true, leftovers: failed.length ? 'failed' : 'deleted' };
+    } finally {
+      this.replacing = false;
+      if (!this.running) this.stopKeepalive();
+    }
+  }
+
+  /** 決めた長さだけ待つ。過ぎたら、消せなかったものとして返す。 */
+  private async cleanUpWith(
+    apiKey: string,
+    leftovers: { sessionId?: string; fileIds: string[] },
+  ): Promise<string[]> {
+    const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 0 });
+    const timedOut = new Promise<string[]>((resolve) =>
+      setTimeout(() => resolve(['時間切れ']), LEFTOVER_CLEANUP_BUDGET_MS),
+    );
+    return Promise.race([deleteLeftovers(client, leftovers), timedOut]);
   }
 
   // ---- 進み具合を、全部のタブに配る -----------------------------------------
