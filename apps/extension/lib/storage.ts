@@ -1,4 +1,11 @@
-import { STORAGE_KEYS as AGENT_KEYS, type KVStore } from '@gogai/agent-core';
+import {
+  DEFAULT_BLOCKED_SITES,
+  DEFAULT_MODEL,
+  MODEL_CHOICES,
+  STORAGE_KEYS as AGENT_KEYS,
+  type HomepageModel,
+  type KVStore,
+} from '@gogai/agent-core';
 
 /**
  * 拡張機能が保存するものを、1か所にまとめる。
@@ -10,6 +17,9 @@ export const KEYS = {
   // agent-core が覚えるもの（キー、エージェントと環境の ID、動いているセッション、送ったファイル）
   ...AGENT_KEYS,
   homepage: 'homepageData',
+  systemPrompt: 'systemPrompt',
+  blockedSites: 'blockedSites',
+  model: 'model',
   /** 作っている様子の写し。裏が眠っている間に開いたタブが、すぐに表示するため。間をあけて保存する。 */
   buildSnapshot: 'buildSnapshot',
   autoRebuild: 'autoRebuild',
@@ -26,6 +36,10 @@ export interface Homepage {
 
 export interface Settings {
   apiKey: string | null;
+  /** いつもの注文。毎回の頼み方に付け足される。 */
+  systemPrompt: string;
+  blockedSites: string[];
+  model: HomepageModel;
   /** 何も保存されていなければ、有効。切りたい人が切る作り。 */
   autoRebuild: boolean;
 }
@@ -45,14 +59,27 @@ export const extensionStore: KVStore = {
 };
 
 export async function loadSettings(): Promise<Settings> {
-  const s = await browser.storage.local.get([KEYS.apiKey, KEYS.autoRebuild]);
+  const s = await browser.storage.local.get([
+    KEYS.apiKey,
+    KEYS.systemPrompt,
+    KEYS.blockedSites,
+    KEYS.model,
+    KEYS.autoRebuild,
+  ]);
+  const model = s[KEYS.model] as string | undefined;
   return {
     apiKey: (s[KEYS.apiKey] as string | undefined) ?? null,
+    systemPrompt: (s[KEYS.systemPrompt] as string | undefined) ?? '',
+    blockedSites: (s[KEYS.blockedSites] as string[] | undefined) ?? [...DEFAULT_BLOCKED_SITES],
+    // 保存してあるモデルが、もう選べないものだったら、既定に戻す。
+    model: MODEL_CHOICES.find((m) => m.id === model)?.id ?? DEFAULT_MODEL,
     autoRebuild: s[KEYS.autoRebuild] !== false,
   };
 }
 
-export async function saveSetting<K extends 'apiKey' | 'autoRebuild'>(key: K, value: Settings[K]): Promise<void> {
+export async function saveSetting<
+  K extends 'apiKey' | 'systemPrompt' | 'blockedSites' | 'model' | 'autoRebuild',
+>(key: K, value: Settings[K]): Promise<void> {
   await browser.storage.local.set({ [KEYS[key]]: value });
 }
 

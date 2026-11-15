@@ -148,7 +148,7 @@ export class BuildManager {
     this.controller = new AbortController();
 
     try {
-      const { apiKey } = await loadSettings();
+      const { apiKey, systemPrompt, model } = await loadSettings();
       if (!apiKey) {
         console.warn('[BuildManager] startBuild をやめた。保存された API キーが無い');
         const message = 'Anthropic の API キーが見つからない。キーを入れてから、もう一度。';
@@ -174,6 +174,10 @@ export class BuildManager {
         client,
         bridge: browserBridge,
         store: extensionStore,
+        userSystemPrompt: systemPrompt,
+        // 関数で渡す。道具が呼ばれるたびに読み直すので、作っている途中で保存した一覧も効く。
+        blockedSites: async () => (await loadSettings()).blockedSites,
+        model,
         resumeSessionId,
         signal: this.controller.signal,
         callbacks: {

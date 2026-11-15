@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { DEFAULT_BLOCKED_SITES, DEFAULT_MODEL, type HomepageModel } from '@gogai/agent-core';
+
 import { BUILD_STEPS } from '@/lib/protocol';
 import { KEYS, extensionStore, loadHomepage, loadSettings, saveSetting } from '@/lib/storage';
 import { toRenderable } from '@/lib/transpile';
@@ -7,12 +9,18 @@ import { toRenderable } from '@/lib/transpile';
 import { ApiKeySetup } from './components/ApiKeySetup';
 import { BuildProgress } from './components/BuildProgress';
 import { HomepagePreview } from './components/HomepagePreview';
+import { SettingsModal } from './components/SettingsModal';
 import { btn, errorBox } from './components/ui';
 import { useHomepageBuild } from './useHomepageBuild';
 
 function App() {
   const [loading, setLoading] = useState(true);
   const [apiKey, setApiKey] = useState<string | null>(null);
+  const [systemPrompt, setSystemPrompt] = useState('');
+  const [blockedSites, setBlockedSites] = useState<string[]>(DEFAULT_BLOCKED_SITES);
+  const [model, setModel] = useState<HomepageModel>(DEFAULT_MODEL);
+  const [autoRebuild, setAutoRebuild] = useState(true);
+  const [showSettings, setShowSettings] = useState(false);
   /** 変換を済ませた、表示できる形のページ。Sandpack に渡す。 */
   const [renderedCode, setRenderedCode] = useState<string | null>(null);
   /** 途中で止まったままのセッション。「続きを再開」として出す。 */
@@ -41,6 +49,10 @@ function App() {
           extensionStore.get<string>(KEYS.activeSessionId),
         ]);
         setApiKey(settings.apiKey);
+        setSystemPrompt(settings.systemPrompt);
+        setBlockedSites(settings.blockedSites);
+        setModel(settings.model);
+        setAutoRebuild(settings.autoRebuild);
         setResumable(activeSession ?? null);
         if (homepage?.code) setRenderedCode(toRenderable(homepage.code));
       } finally {
@@ -52,6 +64,29 @@ function App() {
   const saveKey = useCallback(async (key: string) => {
     await saveSetting('apiKey', key);
     setApiKey(key);
+  }, []);
+
+  // 注文とサイトの一覧は、ページの中身を決める。だから保存したら、すぐ作り直す。
+  const savePrompt = useCallback(
+    async (prompt: string, sites: string[]) => {
+      await Promise.all([saveSetting('systemPrompt', prompt), saveSetting('blockedSites', sites)]);
+      setBlockedSites(sites);
+      setSystemPrompt(prompt);
+      setShowSettings(false);
+      setRenderedCode(null);
+      build();
+    },
+    [build],
+  );
+
+  // この2つは、選んだ瞬間に保存するだけ。裏は、次に起きたときか、次に作るときに読む。
+  const changeModel = useCallback(async (next: HomepageModel) => {
+    setModel(next);
+    await saveSetting('model', next);
+  }, []);
+  const toggleAutoRebuild = useCallback(async (next: boolean) => {
+    setAutoRebuild(next);
+    await saveSetting('autoRebuild', next);
   }, []);
 
   if (loading) return <div style={{ padding: 20, textAlign: 'center' }}>読み込み中…</div>;
@@ -123,6 +158,9 @@ function App() {
             ↻ 作り直す
           </button>
         )}
+        <button style={btn} onClick={() => setShowSettings(true)} title="ページを自分好みにする">
+          ⚙️ 設定
+        </button>
       </div>
 
       {showError && (
@@ -165,6 +203,19 @@ function App() {
       )}
 
       <HomepagePreview code={renderedCode} />
+
+      {showSettings && (
+        <SettingsModal
+          initialPrompt={systemPrompt}
+          blockedSites={blockedSites}
+          model={model}
+          onChangeModel={changeModel}
+          autoRebuild={autoRebuild}
+          onToggleAutoRebuild={toggleAutoRebuild}
+          onClose={() => setShowSettings(false)}
+          onSave={savePrompt}
+        />
+      )}
     </div>
   );
 }
