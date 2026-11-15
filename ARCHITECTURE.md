@@ -64,7 +64,7 @@ Chrome は、何もしていない service worker を約30秒で眠らせる。�
 
 今の様子は、間をあけて保存もしている。裏側が眠っている間に開いたタブでも、すぐに絵が出る。
 
-できたページは、モデルが書いたコードだ。だから拡張機能のページの中では動かさず、Sandpack の iframe の中で動かす（`HomepagePreview.tsx`）。保存するのは元の TSX で、出すときに JS に直す。
+できたページは、モデルが書いたコードだ。だから拡張機能のページの中では動かさず、拡張機能の中の sandbox ページ（`entrypoints/preview.sandbox/`）を iframe で開いて、そこで動かす。sandbox ページは、文字列をコードとして動かせる代わりに、`chrome.*` を持たず、出どころが「どこでもない」。API キーにも履歴にも手が届かない。決まり（CSP）で `fetch` などの通信も止めてある。React は拡張機能に入っているので、新しいタブを開くたびに通信を待つことが無い。保存するのは元の TSX で、出すときに JS に直し、`postMessage` で渡す。
 
 ## 外に出すものと、守り
 
@@ -97,6 +97,7 @@ apps/extension/           Chrome の拡張機能（WXT + React）
     background.ts         裏側。BuildManager を持ち、目覚ましを受ける
     scraper.content.ts    開いたページに入れる。下まで送って HTML を返す
     newtab/               新しいタブの画面
+    preview.sandbox/      できたページを動かして絵にする sandbox ページ
   lib/
     build-manager.ts      作る仕事を1つだけ持つ。知らせる、起こし続ける、再開する
     browser-bridge.ts     agent-core との約束を、chrome.* で満たす
@@ -106,6 +107,7 @@ apps/extension/           Chrome の拡張機能（WXT + React）
     auto-rebuild.ts       朝に作り直すかどうかの判断
     storage.ts            chrome.storage の鍵の一覧、設定、できたページ
     transpile.ts          TSX を JS に直す
+    preview.ts            新しいタブと sandbox ページの、メッセージの形
 
 harness/                  Bun で動く、試すための道具
 ```

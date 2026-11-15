@@ -21,7 +21,7 @@ function App() {
   const [model, setModel] = useState<HomepageModel>(DEFAULT_MODEL);
   const [autoRebuild, setAutoRebuild] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
-  /** 変換を済ませた、表示できる形のページ。Sandpack に渡す。 */
+  /** 変換を済ませた、表示できる形のページ。表示用の sandbox に渡す。 */
   const [renderedCode, setRenderedCode] = useState<string | null>(null);
   /** 途中で止まったままのセッション。「続きを再開」として出す。 */
   const [resumable, setResumable] = useState<string | null>(null);

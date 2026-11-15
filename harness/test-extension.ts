@@ -7,6 +7,8 @@
  *   3. the worker answers `subscribe` on the build port with a snapshot,
  *   4. `startBuild` with no API key fails cleanly with an error message,
  *   5. `chrome.history` is readable, so the `history` permission is real.
+ *   6. 保存してあるページが、表示用の sandbox で絵になる。
+ *   7. その sandbox は、chrome.* を持たず、出どころが "null" で、通信できない。
  *
  * No API calls are made. Chrome 136+ ignores `--load-extension`, so the
  * extension is loaded over CDP's Extensions domain instead.
@@ -217,6 +219,59 @@ try {
     domains.includes("news.ycombinator.com"),
     domains.join(", "),
   );
+
+  // ---- 6. 保存してあるページが、sandbox で絵になる ---------------------------
+  // にせのキーで、キーの入力画面を通り抜ける。自動作成は切るので、作る仕事は始まらない。
+  const homepage = `import React, { useState } from "react";
+export default function PersonalizedHomepage() {
+  const [edition] = useState("確かめ用の号外");
+  return <h1>{edition}</h1>;
+}`;
+  await page.evaluate(`chrome.storage.local.set({
+    apiKey: "sk-ant-placeholder",
+    autoRebuild: false,
+    homepageData: { code: ${JSON.stringify(homepage)}, timestamp: new Date().toISOString() },
+  })`);
+  await page.send("Page.reload");
+
+  const previewUrl = `chrome-extension://${extId}/preview.html`;
+  let previewTarget: any;
+  for (let i = 0; i < 40 && !previewTarget; i++) {
+    await sleep(250);
+    previewTarget = (await getJson("/json/list")).find((t: any) => t.type === "iframe" && t.url === previewUrl);
+  }
+  let seen: { text: string; origin: string; hasChrome: boolean; fetch: string } | undefined;
+  if (previewTarget) {
+    const frame = await cdp(previewTarget.webSocketDebuggerUrl);
+    for (let i = 0; i < 20; i++) {
+      seen = JSON.parse(
+        await frame.evaluate<string>(`
+          (async () => JSON.stringify({
+            text: document.body.innerText,
+            origin: self.origin,
+            hasChrome: typeof chrome !== "undefined" && Boolean(chrome.storage || chrome.runtime?.sendMessage),
+            fetch: await fetch("https://example.com/").then(() => "reached", () => "blocked"),
+          }))()
+        `),
+      );
+      if (seen!.text.includes("確かめ用の号外")) break;
+      await sleep(250);
+    }
+    frame.close();
+  }
+  check(
+    "saved homepage renders in the preview sandbox",
+    Boolean(seen?.text.includes("確かめ用の号外")),
+    seen?.text.slice(0, 50) ?? "preview の枠が見つからない",
+  );
+
+  // ---- 7. sandbox は、何も持っていない ---------------------------------------
+  check(
+    "preview sandbox has an opaque origin and no chrome.* APIs",
+    seen?.origin === "null" && seen.hasChrome === false,
+    seen && `origin=${seen.origin} chrome=${seen.hasChrome}`,
+  );
+  check("preview sandbox cannot fetch", seen?.fetch === "blocked", seen && `fetch=${seen.fetch}`);
 
   page.close();
   browser.close();

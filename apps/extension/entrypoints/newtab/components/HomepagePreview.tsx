@@ -1,32 +1,40 @@
-import { SandpackLayout, SandpackPreview, SandpackProvider } from "@codesandbox/sandpack-react";
-
-const INDEX_JS = `import React from "react";
-import ReactDOM from "react-dom/client";
-import App from "./App";
-
-const root = ReactDOM.createRoot(document.getElementById("root"));
-root.render(<App />);`;
-
-const INDEX_HTML = `<!DOCTYPE html>
-<html><head><title>My Personalized Homepage</title></head>
-<body><div id="root"></div></body></html>`;
+import { useEffect, useRef, useState } from "react";
+import { PREVIEW_PAGE, type PreviewMsg, type SandboxMsg } from "@/lib/preview";
 
 /**
- * Renders the agent's component in a Sandpack iframe. The code is
- * model-generated, so it runs sandboxed rather than in the extension's own page.
+ * エージェントが書いたページを、拡張機能の中の sandbox ページ（entrypoints/preview.sandbox）で出す。
+ * モデルが書いたコードなので、拡張機能のページの中では動かさない。
+ * 要るものは全部、拡張機能に入っている。新しいタブを開くたびに、通信を待つことが無い。
  */
 export function HomepagePreview({ code }: { code: string }) {
-  const files = {
-    "/App.js": { code },
-    "/index.js": { code: INDEX_JS },
-    "/index.html": { code: INDEX_HTML },
-  };
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [ready, setReady] = useState(false);
+
+  // sandbox が「聞く準備ができた」と言うのを待つ。
+  useEffect(() => {
+    const onMessage = (event: MessageEvent<SandboxMsg>) => {
+      if (event.source !== frame.current?.contentWindow) return;
+      if (event.data?.kind === "ready") setReady(true);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  // 準備ができたときと、コードが変わるたびに送る。
+  useEffect(() => {
+    if (!ready) return;
+    const msg: PreviewMsg = { kind: "render", code };
+    // sandbox の出どころは "null" で、名指しできない。だから宛先は "*"。送る相手は、この枠の窓だけ。
+    frame.current?.contentWindow?.postMessage(msg, "*");
+  }, [ready, code]);
 
   return (
-    <SandpackProvider files={files} template="react" options={{ autorun: true }}>
-      <SandpackLayout style={{ height: "100vh", width: "100vw" }}>
-        <SandpackPreview style={{ height: "100%" }} />
-      </SandpackLayout>
-    </SandpackProvider>
+    <iframe
+      ref={frame}
+      src={PREVIEW_PAGE}
+      title="今日のページ"
+      referrerPolicy="no-referrer"
+      style={{ display: "block", width: "100vw", height: "100vh", border: "none" }}
+    />
   );
 }
