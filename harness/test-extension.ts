@@ -9,6 +9,7 @@
  *   5. `chrome.history` is readable, so the `history` permission is real.
  *   6. 保存してあるページが、表示用の sandbox で絵になる。
  *   7. その sandbox は、chrome.* を持たず、出どころが "null" で、通信できない。
+ *   8. 帯の検索窓が出ていて、chrome.search を呼べる（search の権限が本物）。ページの枠は帯の下に収まる。
  *
  * No API calls are made. Chrome 136+ ignores `--load-extension`, so the
  * extension is loaded over CDP's Extensions domain instead.
@@ -272,6 +273,38 @@ export default function PersonalizedHomepage() {
     seen && `origin=${seen.origin} chrome=${seen.hasChrome}`,
   );
   check("preview sandbox cannot fetch", seen?.fetch === "blocked", seen && `fetch=${seen.fetch}`);
+
+  // ---- 8. 帯（検索窓）と、その下のページ ----------------------------------------
+  const shell = JSON.parse(
+    await page.evaluate<string>(`
+      (() => {
+        const header = document.querySelector("header");
+        const frame = document.querySelector("iframe");
+        return JSON.stringify({
+          hasSearchBox: Boolean(header?.querySelector('input[type="search"]')),
+          canSearch: typeof chrome.search?.query === "function",
+          headerBottom: header?.getBoundingClientRect().bottom ?? -1,
+          frameTop: frame?.getBoundingClientRect().top ?? -1,
+          frameBottom: frame?.getBoundingClientRect().bottom ?? -1,
+          windowHeight: innerHeight,
+        });
+      })()
+    `),
+  ) as {
+    hasSearchBox: boolean;
+    canSearch: boolean;
+    headerBottom: number;
+    frameTop: number;
+    frameBottom: number;
+    windowHeight: number;
+  };
+  check("header shows a search box", shell.hasSearchBox);
+  check("chrome.search is callable (search permission is real)", shell.canSearch);
+  check(
+    "homepage frame sits below the header and fits the window",
+    shell.headerBottom > 0 && shell.frameTop >= shell.headerBottom && shell.frameBottom <= shell.windowHeight,
+    `header=${shell.headerBottom} frame=${shell.frameTop}..${shell.frameBottom} window=${shell.windowHeight}`,
+  );
 
   page.close();
   browser.close();

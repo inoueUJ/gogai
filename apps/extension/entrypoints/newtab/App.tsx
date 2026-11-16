@@ -8,9 +8,10 @@ import { toRenderable } from '@/lib/transpile';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
 import { BuildProgress } from './components/BuildProgress';
+import { Header } from './components/Header';
 import { HomepagePreview } from './components/HomepagePreview';
 import { SettingsModal } from './components/SettingsModal';
-import { btn, errorBox } from './components/ui';
+import { btn, errorBox, headerBtn } from './components/ui';
 import { useHomepageBuild } from './useHomepageBuild';
 
 function App() {
@@ -111,34 +112,44 @@ function App() {
   // 戻れるページが無いときは、作っている様子がタブ全体を使う。
   if (state.running && (!renderedCode || viewProgress)) {
     return (
-      <BuildProgress
-        state={state}
-        onCancel={cancel}
-        onBack={renderedCode ? () => setViewProgress(false) : undefined}
-      />
+      <div className="shell">
+        <Header />
+        <div className="shell-main">
+          <BuildProgress
+            state={state}
+            onCancel={cancel}
+            onBack={renderedCode ? () => setViewProgress(false) : undefined}
+          />
+        </div>
+      </div>
     );
   }
 
   // まだ1度も作っていない。
   if (!renderedCode) {
     return (
-      <div style={{ maxWidth: 560, margin: '14vh auto', padding: 24, fontFamily: 'system-ui' }}>
-        <h1 style={{ fontSize: 26 }}>号外</h1>
-        <p style={{ color: '#555', lineHeight: 1.6 }}>
-          エージェントが閲覧履歴を読み、よく見ているページを開き、今日そこに載っている内容からページを書く。
-        </p>
-        {state.error && (
-          <div style={{ ...errorBox, margin: '16px 0', padding: 12, borderRadius: 4 }}>{state.error}</div>
-        )}
-        <div style={{ display: 'flex', gap: 12, marginTop: 16 }}>
-          <button style={btn} onClick={() => build()}>
-            今日のページを作る
-          </button>
-          {resumable && (
-            <button style={{ ...btn, backgroundColor: '#555' }} onClick={() => build({ resume: true })}>
-              続きを再開
-            </button>
-          )}
+      <div className="shell">
+        <Header />
+        <div className="shell-main">
+          <div style={{ maxWidth: 560, margin: '14vh auto', padding: 24, fontFamily: 'system-ui' }}>
+            <h1 style={{ fontSize: 26 }}>号外</h1>
+            <p style={{ color: '#555', lineHeight: 1.6 }}>
+              エージェントが閲覧履歴を読み、よく見ているページを開き、今日そこに載っている内容からページを書く。
+            </p>
+            {state.error && (
+              <div style={{ ...errorBox, margin: '16px 0', padding: 12, borderRadius: 4 }}>{state.error}</div>
+            )}
+            <div style={{ display: 'flex', gap: 12, marginTop: 16 }}>
+              <button style={btn} onClick={() => build()}>
+                今日のページを作る
+              </button>
+              {resumable && (
+                <button style={{ ...btn, backgroundColor: '#555' }} onClick={() => build({ resume: true })}>
+                  続きを再開
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -146,15 +157,15 @@ function App() {
 
   const showError = state.error && dismissedError !== state.error;
 
-  // 作ったページがある。画面いっぱいに出す。
+  // 作ったページがある。帯の下いっぱいに出す。
   return (
-    <div style={{ height: '100vh', width: '100vw' }}>
-      <div style={{ position: 'fixed', top: 20, right: 20, zIndex: 999, display: 'flex', gap: 8 }}>
+    <div className="shell">
+      <Header>
         {state.running ? (
           // 裏で作っている最中（このタブから、別のタブから、どちらでも）。
           // いまのページを見たまま、進み具合ものぞけるようにする。
           <button
-            style={{ ...btn, backgroundColor: '#0a7', display: 'flex', alignItems: 'center', gap: 8 }}
+            style={{ ...headerBtn, backgroundColor: '#0a7', display: 'flex', alignItems: 'center', gap: 8 }}
             onClick={() => setViewProgress(true)}
             title="進み具合を見る"
           >
@@ -170,55 +181,57 @@ function App() {
             作っている… {Math.min(state.stepIndex + 1, BUILD_STEPS.length)}/{BUILD_STEPS.length}
           </button>
         ) : (
-          <button style={btn} onClick={() => build()} title="いますぐ作り直す">
+          <button style={headerBtn} onClick={() => build()} title="いますぐ作り直す">
             ↻ 作り直す
           </button>
         )}
-        <button style={btn} onClick={() => setShowSettings(true)} title="ページを自分好みにする">
+        <button style={headerBtn} onClick={() => setShowSettings(true)} title="ページを自分好みにする">
           ⚙️ 設定
         </button>
-      </div>
+      </Header>
 
-      {showError && (
-        <div
-          style={{
-            ...errorBox,
-            position: 'fixed',
-            top: 20,
-            left: 20,
-            right: 260,
-            zIndex: 999,
-            padding: '10px 14px',
-            borderRadius: 6,
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 12,
-          }}
-        >
-          <span style={{ flex: 1 }}>
-            <b>作るのに失敗した。</b> {state.error}
-          </span>
-          <button style={{ ...btn, padding: '4px 10px', backgroundColor: '#a02620' }} onClick={() => build()}>
-            もう一度
-          </button>
-          <button
-            onClick={() => setDismissedError(state.error)}
+      <div className="shell-main">
+        {showError && (
+          <div
             style={{
-              background: 'transparent',
-              border: 'none',
-              color: '#a02620',
-              cursor: 'pointer',
-              fontSize: 16,
-              lineHeight: 1,
+              ...errorBox,
+              position: 'absolute',
+              top: 12,
+              left: 20,
+              right: 20,
+              zIndex: 999,
+              padding: '10px 14px',
+              borderRadius: 6,
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 12,
             }}
-            title="閉じる"
           >
-            ✕
-          </button>
-        </div>
-      )}
+            <span style={{ flex: 1 }}>
+              <b>作るのに失敗した。</b> {state.error}
+            </span>
+            <button style={{ ...btn, padding: '4px 10px', backgroundColor: '#a02620' }} onClick={() => build()}>
+              もう一度
+            </button>
+            <button
+              onClick={() => setDismissedError(state.error)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#a02620',
+                cursor: 'pointer',
+                fontSize: 16,
+                lineHeight: 1,
+              }}
+              title="閉じる"
+            >
+              ✕
+            </button>
+          </div>
+        )}
 
-      <HomepagePreview code={renderedCode} />
+        <HomepagePreview code={renderedCode} />
+      </div>
 
       {showSettings && (
         <SettingsModal

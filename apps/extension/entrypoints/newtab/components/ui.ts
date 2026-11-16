@@ -10,6 +10,14 @@ export const btn: CSSProperties = {
   fontSize: 14,
 };
 
+/** 帯の中に置くボタン。帯の高さに合わせて、少し小さい。 */
+export const headerBtn: CSSProperties = {
+  ...btn,
+  padding: "6px 12px",
+  fontSize: 13,
+  whiteSpace: "nowrap",
+};
+
 export const errorBox: CSSProperties = {
   background: "#fdeceb",
   border: "1px solid #f5c6cb",

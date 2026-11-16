@@ -34,7 +34,8 @@ export function HomepagePreview({ code }: { code: string }) {
       src={PREVIEW_PAGE}
       title="今日のページ"
       referrerPolicy="no-referrer"
-      style={{ display: "block", width: "100vw", height: "100vh", border: "none" }}
+      // 大きさは親が決める。帯の下の、残り全部。
+      style={{ display: "block", width: "100%", height: "100%", border: "none" }}
     />
   );
 }
