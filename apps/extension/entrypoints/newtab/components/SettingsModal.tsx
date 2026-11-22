@@ -1,5 +1,12 @@
 import { useState } from "react";
-import { MODEL_CHOICES, normalizeBlockList, type HomepageModel } from "@gogai/agent-core";
+import {
+  MAX_PAGES_PER_CALL,
+  MAX_PINNED_URLS,
+  MODEL_CHOICES,
+  normalizeBlockList,
+  parsePinnedUrls,
+  type HomepageModel,
+} from "@gogai/agent-core";
 import { looksLikeApiKey, maskApiKey } from "@/lib/api-key";
 import type { ReplaceKeyResult } from "@/lib/protocol";
 import { btn } from "./ui";
@@ -16,6 +23,7 @@ function describeReplaced(result: ReplaceKeyResult): string {
 export function SettingsModal({
   initialPrompt,
   blockedSites,
+  pinnedUrls,
   apiKey,
   onReplaceKey,
   model,
@@ -27,6 +35,8 @@ export function SettingsModal({
 }: {
   initialPrompt: string;
   blockedSites: string[];
+  /** 必ず読むページ。履歴からは出てこない「誰を読むか」を、URL で渡す。ページでも RSS でもよい。 */
+  pinnedUrls: string[];
   apiKey: string;
   /** キーは、ほかの設定と別に、その場で入れ替える。キーを変えるだけで作り直し（料金）にならないように。 */
   onReplaceKey: (key: string) => Promise<ReplaceKeyResult>;
@@ -35,10 +45,15 @@ export function SettingsModal({
   autoRebuild: boolean;
   onToggleAutoRebuild: (next: boolean) => void;
   onClose: () => void;
-  onSave: (prompt: string, blockedSites: string[]) => void;
+  onSave: (prompt: string, blockedSites: string[], pinnedUrls: string[]) => void;
 }) {
   const [draft, setDraft] = useState(initialPrompt);
   const [blockedDraft, setBlockedDraft] = useState(blockedSites.join("\n"));
+  const [pinnedDraft, setPinnedDraft] = useState(pinnedUrls.join("\n"));
+  // 書いている途中から、どの行を読み、どの行を読まないかを出す。
+  // 打ち間違えた URL が、黙って消えないようにする。「読まないサイト」は、いま書いてある方で確かめる。
+  const blockedList = normalizeBlockList(blockedDraft.split("\n"));
+  const pinned = parsePinnedUrls(pinnedDraft.split("\n"), blockedList);
   const [keyDraft, setKeyDraft] = useState("");
   const [replacing, setReplacing] = useState(false);
   const [keyResult, setKeyResult] = useState<ReplaceKeyResult | null>(null);
@@ -84,6 +99,30 @@ export function SettingsModal({
             fontFamily: "inherit",
           }}
         />
+        <label style={{ display: "block", marginTop: 16, color: "#333", fontSize: 14 }}>
+          必ず読むページ
+          <textarea
+            value={pinnedDraft}
+            onChange={(e) => setPinnedDraft(e.target.value)}
+            placeholder={"例：\nhttps://x.com/i/lists/1234567890\nhttps://zenn.dev/topics/claudecode/feed"}
+            aria-describedby="pinned-urls-help pinned-urls-status"
+            style={{ width: "100%", boxSizing: "border-box", minHeight: 80, marginTop: 8, padding: 12, fontSize: 14, borderRadius: 4, border: "1px solid #ddd", fontFamily: "inherit" }}
+          />
+        </label>
+        <p id="pinned-urls-help" style={{ color: "#888", fontSize: 12, margin: "6px 0 0" }}>
+          1行に1つ。ページの URL でも、RSS の URL でもよい。最大{MAX_PINNED_URLS}つ。
+          RSS は、窓を開かずに直接読む。ふつうのページ（X のリストなど）は、ログインしないと見えないものも読める。
+          その代わり、読んでいる間（1ページ15秒ほど）、そのページの窓が前に出て、キー入力もそちらに向く。毎朝の自動作成でも出る。
+          ここに書いた分だけ、履歴から選ぶページが減る（合わせて{MAX_PAGES_PER_CALL}つまで）。
+        </p>
+        <p
+          id="pinned-urls-status"
+          role="status"
+          style={{ color: pinned.rejected.length ? "#c0392b" : "#888", fontSize: 12, margin: "4px 0 0" }}
+        >
+          {pinned.urls.length > 0 && `${pinned.urls.length}件を読む。`}
+          {pinned.rejected.map(({ line, reason }) => `読まない行：${line}（${reason}）。`).join("")}
+        </p>
         <label style={{ display: "block", marginTop: 16, color: "#333", fontSize: 14 }}>
           エージェントが決して読まないサイト
           <textarea
@@ -175,7 +214,7 @@ export function SettingsModal({
           >
             やめる
           </button>
-          <button onClick={() => onSave(draft, normalizeBlockList(blockedDraft.split("\n")))} style={btn}>
+          <button onClick={() => onSave(draft, blockedList, pinned.urls)} style={btn}>
             保存して作り直す
           </button>
         </div>

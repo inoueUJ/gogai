@@ -1,0 +1,29 @@
+/*
+ * ---- 見た目の決まり ----
+ * 字は1種類、色は黒と灰色だけ。区切るのは見出しと罫線で、カードも影も絵文字も使わない。
+ * 字は OS のもの（Mac ならヒラギノ）。エージェントが書くページを出す sandbox は外のフォントを
+ * 読めないので、上の段と下の段で同じ字にできるのは、OS の字だけ。
+ *
+ * この1枚を、新しいタブ（entrypoints/newtab）と、表示用の sandbox（entrypoints/preview.sandbox）の
+ * 両方が読む。だから、帯も、エージェントが書くページも、同じ字と色になる。
+ */
+:root {
+  --bg: #ffffff;
+  --ink: #1a1a1a;
+  --sub: #5c5c5c; /* 補足の字。白の上で 6.8:1 */
+  --rule: #d6d6d6; /* 区切りの線 */
+  --edge: #8a8a8a; /* 入力欄とボタンの枠。白の上で 3.5:1 */
+  --alert: #a02620;
+  --font: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI",
+    "Noto Sans JP", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1b1b1b;
+    --ink: #ececec;
+    --sub: #a6a6a6;
+    --rule: #3d3d3d;
+    --edge: #8c8c8c;
+    --alert: #ff9d94;
+  }
+}

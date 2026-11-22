@@ -59,6 +59,11 @@ export interface PageRef {
   mountPath: string;
   /** モデルが「まず grep するか、全部読むか」を選ぶための大きさ。 */
   bytes: number;
+  /**
+   * "feed" なら、RSS や Atom を読んで、記事の一覧に直したもの。
+   * エージェントは、指示文の「Articles from a feed」の決まりで読む。
+   */
+  kind?: 'feed';
 }
 
 export interface GetPageHtmlResult {
@@ -76,6 +81,8 @@ export interface ScrapedPage {
   ip?: string;
   title: string;
   html: string;
+  /** RSS や Atom を、ページとして開かずに、フィードとして読んだもの。 */
+  kind?: 'feed';
 }
 
 /**
@@ -91,6 +98,11 @@ export interface BrowserBridge {
   getPageHtml(args: {
     urls: string[];
     loadDelayMs?: number;
+    /**
+     * urls のうち、使う人が「必ず読むページ」に貼ったもの。urls と同じ書き方で入っている。
+     * 動かす側は、読み方を変える印に使う（RSS なら直接読む、そうでなければ見える所で開く、など）。
+     */
+    pinned?: string[];
   }): Promise<{ pages: ScrapedPage[]; failed: Array<{ url: string; reason: string }> }>;
 }
 

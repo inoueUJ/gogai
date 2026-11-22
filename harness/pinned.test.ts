@@ -1,0 +1,106 @@
+import { describe, expect, test } from "bun:test";
+import {
+  DEFAULT_BLOCKED_SITES,
+  HOMEPAGE_SYSTEM_PROMPT,
+  MAX_PINNED_URLS,
+  buildKickoffMessage,
+  canonicalUrl,
+  parsePinnedUrls,
+} from "@gogai/agent-core";
+
+describe("parsePinnedUrls", () => {
+  test("reads one URL per line, skipping blanks and comments", () => {
+    const { urls, rejected } = parsePinnedUrls(
+      ["  https://x.com/i/lists/123  ", "", "# あとで足す", "https://github.com/notifications"],
+      [],
+    );
+    expect(urls).toEqual(["https://x.com/i/lists/123", "https://github.com/notifications"]);
+    expect(rejected).toEqual([]);
+  });
+
+  test("adds https:// to a line written without it", () => {
+    expect(parsePinnedUrls(["x.com/i/lists/123"], []).urls).toEqual(["https://x.com/i/lists/123"]);
+  });
+
+  test("the same page written twice is read once", () => {
+    const { urls, rejected } = parsePinnedUrls(
+      ["https://x.com/i/lists/123", "https://x.com/i/lists/123/", "https://x.com/i/lists/123#top"],
+      [],
+    );
+    expect(urls).toEqual(["https://x.com/i/lists/123"]);
+    expect(rejected).toEqual([]);
+  });
+
+  test("a line that is not an http(s) URL is rejected, with the reason", () => {
+    const { urls, rejected } = parsePinnedUrls(["not a url", "file:///etc/passwd", "javascript:alert(1)"], []);
+    expect(urls).toEqual([]);
+    expect(rejected.map((r) => r.reason)).toEqual(["URL の形ではない", "URL の形ではない", "URL の形ではない"]);
+  });
+
+  test("the blocked list wins over a pinned page", () => {
+    const { urls, rejected } = parsePinnedUrls(
+      ["https://mail.google.com/mail/u/0/", "https://x.com/i/lists/123"],
+      DEFAULT_BLOCKED_SITES,
+    );
+    expect(urls).toEqual(["https://x.com/i/lists/123"]);
+    expect(rejected).toEqual([{ line: "https://mail.google.com/mail/u/0/", reason: "「読まないサイト」に入っている" }]);
+  });
+
+  test("local addresses are never pinned, even with an empty blocked list", () => {
+    const { urls, rejected } = parsePinnedUrls(["http://localhost:3000/", "http://192.168.1.1/"], []);
+    expect(urls).toEqual([]);
+    expect(rejected.map((r) => r.reason)).toEqual([
+      "localhost や家の中のネットワークは読まない",
+      "localhost や家の中のネットワークは読まない",
+    ]);
+  });
+
+  test("lines past the limit are rejected, not silently dropped", () => {
+    const lines = Array.from({ length: MAX_PINNED_URLS + 2 }, (_, i) => `https://example.org/page/${i}`);
+    const { urls, rejected } = parsePinnedUrls(lines, []);
+    expect(urls).toHaveLength(MAX_PINNED_URLS);
+    expect(rejected).toHaveLength(2);
+    expect(rejected[0]!.reason).toBe(`${MAX_PINNED_URLS}つを超えた`);
+  });
+});
+
+describe("canonicalUrl", () => {
+  test("ignores a trailing slash and a fragment, keeps the query", () => {
+    expect(canonicalUrl("https://x.com/i/lists/1/#a")).toBe("https://x.com/i/lists/1");
+    expect(canonicalUrl("https://x.com/search?q=a")).not.toBe(canonicalUrl("https://x.com/search?q=b"));
+  });
+});
+
+describe("buildKickoffMessage", () => {
+  const now = new Date("2026-11-16T21:02:11.000Z");
+
+  test("gives the clock in UTC, the form posts carry their time in", () => {
+    expect(buildKickoffMessage({ now })).toContain("- Now (UTC): 2026-11-16T21:02:11.000Z");
+  });
+
+  test("lists the pinned pages, one per line", () => {
+    const message = buildKickoffMessage({ now, pinnedUrls: ["https://x.com/i/lists/123", "https://github.com/notifications"] });
+    expect(message).toContain("Pinned pages");
+    expect(message).toContain("- https://x.com/i/lists/123\n- https://github.com/notifications");
+  });
+
+  test("says nothing about pinned pages when there are none", () => {
+    expect(buildKickoffMessage({ now })).not.toContain("Pinned pages");
+    expect(buildKickoffMessage({ now, pinnedUrls: [] })).not.toContain("Pinned pages");
+  });
+
+  test("keeps the user's standing instructions after the pinned pages", () => {
+    const message = buildKickoffMessage({ now, pinnedUrls: ["https://x.com/i/lists/123"], userSystemPrompt: "技術の話を中心に" });
+    expect(message.indexOf("Pinned pages")).toBeLessThan(message.indexOf("standing instructions"));
+    expect(message).toContain("技術の話を中心に");
+  });
+});
+
+describe("the prompt and the tools agree about pinned pages and posts", () => {
+  test("the prompt explains what the kickoff message and the cleaner hand it", () => {
+    // 頼み方に出る言葉（Pinned pages、Now (UTC)）と、掃除が残す形（article、time datetime）を、指示文が説明している。
+    for (const phrase of ["pinned pages", "Now (UTC)", "<article>", "<time datetime=", "追っている人から"]) {
+      expect(HOMEPAGE_SYSTEM_PROMPT).toContain(phrase);
+    }
+  });
+});

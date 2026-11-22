@@ -7,7 +7,9 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { BrowserBridge, KVStore, RawSiteMetadata } from '@gogai/agent-core';
+import type { BrowserBridge, KVStore, RawSiteMetadata, ScrapedPage } from '@gogai/agent-core';
+
+import { fetchFeed } from '../apps/extension/lib/feed';
 
 /** harness が覚えておくもの（エージェントと環境の ID）の置き場。このスクリプトの隣に作る。 */
 export const STATE_PATH = join(import.meta.dir, '.agent-state.json');
@@ -80,6 +82,8 @@ export function fixtureHistory(now = Date.now()): RawSiteMetadata[] {
   ];
 }
 
+const USER_AGENT = 'Mozilla/5.0 (homepage-agent-harness)';
+
 /** 拡張機能の lib/scraper.ts がやる掃除の、おおざっぱな代役。 */
 function cleanHtml(html: string): string {
   return html
@@ -109,15 +113,30 @@ export const nodeBridge: BrowserBridge = {
     return { sites, totalSitesSeen: sites.length };
   },
 
-  async getPageHtml({ urls }) {
-    const pages: Array<{ url: string; title: string; html: string }> = [];
+  async getPageHtml({ urls, pinned = [] }) {
+    const pages: ScrapedPage[] = [];
     const failed: Array<{ url: string; reason: string }> = [];
+    const mine = new Set(pinned);
 
     await Promise.all(
       urls.map(async (url) => {
+        // 必ず読むページは、拡張機能と同じく、まず RSS として読んでみる（apps/extension/lib/feed.ts）。
+        if (mine.has(url)) {
+          const feed = await fetchFeed(url, (u, init) =>
+            fetch(u, { ...init, headers: { ...(init?.headers as Record<string, string>), 'user-agent': USER_AGENT } }),
+          );
+          if (feed.kind === 'feed') {
+            pages.push({ url, finalUrl: feed.finalUrl, title: feed.title, html: feed.html, kind: 'feed' });
+            return;
+          }
+          if (feed.kind === 'failed') {
+            failed.push({ url, reason: feed.reason });
+            return;
+          }
+        }
         try {
           const res = await fetch(url, {
-            headers: { 'user-agent': 'Mozilla/5.0 (homepage-agent-harness)' },
+            headers: { 'user-agent': USER_AGENT },
             signal: AbortSignal.timeout(20_000),
           });
           if (!res.ok) {

@@ -16,7 +16,8 @@ import { createRoot } from 'react-dom/client';
 
 import type { PreviewMsg, SandboxMsg } from '@/lib/preview';
 
-import { errorBox } from '../newtab/components/ui';
+import '@/assets/tokens.css';
+import './page.css';
 
 /** コードを動かして、ページの部品を取り出す。 */
 function evaluate(code: string): React.ElementType {
@@ -34,12 +35,10 @@ function evaluate(code: string): React.ElementType {
 
 function Failure({ error }: { error: unknown }) {
   return (
-    <div style={{ maxWidth: 560, margin: '14vh auto', padding: 24, fontFamily: 'system-ui', lineHeight: 1.6 }}>
-      <h1 style={{ fontSize: 22 }}>このページは表示できなかった</h1>
-      <p style={{ color: '#555' }}>右上の「↻ 作り直す」で、新しいページを作る。</p>
-      <pre style={{ ...errorBox, whiteSpace: 'pre-wrap', padding: 12, borderRadius: 4 }}>
-        {error instanceof Error ? error.message : String(error)}
-      </pre>
+    <div className="g-failure">
+      <h1>このページは表示できなかった</h1>
+      <p>上の「作り直す」で、新しいページを作る。</p>
+      <pre>{error instanceof Error ? error.message : String(error)}</pre>
     </div>
   );
 }
@@ -63,6 +62,34 @@ class Boundary extends Component<{ children: ReactNode }, { error: unknown }> {
 
 const root = createRoot(document.getElementById('root')!);
 let generation = 0;
+
+/**
+ * 中身の高さを、親に知らせる。親は枠をその高さにするので、枠の中にスクロールが出ない。
+ *
+ * 知らせるのは、枠の高さが変わっていないのに、中身の高さが変わったときだけ（絵にし終わった、
+ * 画像が届いた、幅が変わった）。枠の高さと一緒に中身も変わったときは、知らせない。
+ * ページが「画面の高さ（100vh）＋余白」のように枠に合わせて伸びる作りだと、枠を伸ばすたびに中身も
+ * 伸びて、追いかけっこが終わらないから。そのときは、はみ出した少しの分だけ、枠の中でスクロールする。
+ */
+const MAX_REPORTS = 100; // 高さが動き続けるページでも、親を振り回し続けないための上限
+let reports = 0;
+let last: { height: number; viewport: number } | null = null;
+
+function reportHeight() {
+  // body の高さは、中身そのものの高さ。枠より短いページでも、枠の高さに丸められない。
+  const height = Math.ceil(Math.max(document.body.scrollHeight, document.body.offsetHeight));
+  const viewport = window.innerHeight;
+  const before = last;
+  last = { height, viewport };
+  if (before && (height === before.height || viewport !== before.viewport)) return;
+  if (reports++ >= MAX_REPORTS) return;
+  const msg: SandboxMsg = { kind: 'height', height };
+  window.parent.postMessage(msg, new URL(location.href).origin);
+}
+
+new ResizeObserver(reportHeight).observe(document.body);
+// 枠の高さが変わったことを、覚えておくため（知らせはしない）。
+window.addEventListener('resize', reportHeight);
 
 window.addEventListener('message', (event: MessageEvent<PreviewMsg>) => {
   // 聞くのは、この枠を開いた親（新しいタブ）からの頼みだけ。

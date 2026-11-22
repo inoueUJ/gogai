@@ -1,8 +1,10 @@
 import type Anthropic from '@anthropic-ai/sdk';
 
 import { buildHistoryDigest, slugifyUrl } from './history-digest';
+import { contractViolations } from './page-contract';
+import { canonicalUrl, parsePinnedUrls } from './pinned';
 import { OUTPUT_PATH, buildKickoffMessage } from './prompt';
-import { DEFAULTS } from './schemas';
+import { DEFAULTS, MAX_PAGES_PER_CALL } from './schemas';
 import {
   DEFAULT_BLOCKED_SITES,
   isAllowedUrl,
@@ -50,6 +52,11 @@ export interface RunOptions {
    * 作っている途中で一覧を保存し直しても、残りの道具に効く。
    */
   blockedSites?: string[] | (() => Promise<string[]>);
+  /**
+   * 必ず読むページ（設定に書いた URL）。頼み方に書き、最初にページを取るときに、頼まれた分へ足す。
+   * 「読まないサイト」に入っているものは読まない。一覧が勝つ。
+   */
+  pinnedUrls?: string[];
   model?: HomepageModel;
   callbacks?: RunCallbacks;
   /** 途中でやめるための合図。 */
@@ -101,13 +108,28 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
 
   let finalMessage = '';
 
+  /** いまの「読まないサイト」。呼ぶたびに読み直す。 */
+  const currentBlockedSites = async () =>
+    normalizeBlockList(
+      (typeof opts.blockedSites === 'function' ? await opts.blockedSites() : opts.blockedSites) ??
+        DEFAULT_BLOCKED_SITES,
+    );
+
+  // 必ず読むページのうち、まだ開いていないもの。最初にページを取るとき、頼まれた分へ足して、空にする。
+  // 中身は、下の try の中で入れる（そこで失敗しても、後片付けが走るように）。
+  let pinnedPending: string[] = [];
+  // 必ず読むページの全部。ページを取るたびに、どれが必ず読むページかを、ブラウザの側に教えるのに使う。
+  let pinnedAll: string[] = [];
+  const takePinned = () => {
+    const urls = pinnedPending;
+    pinnedPending = [];
+    return urls;
+  };
+
   /** 道具を動かす。失敗しても投げず、「失敗した」という結果にして返す。 */
   const runTool = async (event: CustomToolUse): Promise<{ is_error?: true; text: string }> => {
     try {
-      const blockedSites = normalizeBlockList(
-        (typeof opts.blockedSites === 'function' ? await opts.blockedSites() : opts.blockedSites) ??
-          DEFAULT_BLOCKED_SITES,
-      );
+      const blockedSites = await currentBlockedSites();
       let result: GetHistoryResult | GetPageHtmlResult;
       switch (event.name) {
         case 'getHistory':
@@ -121,6 +143,8 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
             rememberUpload,
             emit,
             blockedSites,
+            takePinned,
+            pinned: pinnedAll,
           });
           break;
         default:
@@ -187,6 +211,13 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
   };
 
   try {
+    // 書かれた行を、読むページに直す。「読まないサイト」に入っているものは、ここで落ちる。
+    // 開く直前にも、もう一度確かめる（止める場所2）。
+    const pinned = parsePinnedUrls(opts.pinnedUrls ?? [], await currentBlockedSites()).urls;
+    pinnedPending = [...pinned];
+    pinnedAll = pinned;
+    if (pinned.length) emit.log(`pinned: ${pinned.length} page(s)`);
+
     const seen = new Set<string>(); // 見た出来事の ID。同じ出来事を2回数えない。
     const answered = new Set<string>(); // 返事が届いた、道具の依頼の ID。
     let kickedOff = false;
@@ -219,6 +250,12 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
         if (event.type === 'user.custom_tool_result') answered.add(event.custom_tool_use_id);
         if (event.type === 'user.message') kickedOff = true;
       }
+      // 「必ず読むページ」を足すのは、ページを頼まれた最初の1回だけ。
+      // 再開のとき、その1回がもう済んでいれば（記録の中に、返事の届いた getPageHtml があれば）、もう足さない。
+      // これが無いと、再開のたびに同じページを取り直して、送り直す。
+      if (history.some((e) => e.type === 'agent.custom_tool_use' && e.name === 'getPageHtml' && answered.has(e.id))) {
+        pinnedPending = [];
+      }
       for (const event of history) {
         if (seen.has(event.id)) continue;
         seen.add(event.id);
@@ -244,6 +281,7 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
                   text: buildKickoffMessage({
                     now: opts.now ?? new Date(),
                     userSystemPrompt: opts.userSystemPrompt,
+                    pinnedUrls: pinned,
                   }),
                 },
               ],
@@ -296,6 +334,10 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
 
     emit.phase('writing');
     const code = await collectDeliverable(client, sessionId, finalMessage, emit);
+    // 指示文は、お願いでしかない。できたページが「出来上がりの決まり」を破っていたら、記録に残す。
+    // 止めはしない。破っていても表示はできるし、sandbox の壁は、決まりを守るかどうかに頼っていない。
+    const broken = contractViolations(code.code);
+    emit.log(broken.length ? `contract: ${broken.length} broken — ${broken.join(' / ')}` : 'contract: ok');
     emit.phase('done');
     return { code: code.code, sessionId, source: code.source };
   } finally {
@@ -359,25 +401,48 @@ async function runGetPageHtml(
     rememberUpload: (id: string) => Promise<void>;
     emit: Emit;
     blockedSites: string[];
+    /** 必ず読むページのうち、まだ開いていないもの。呼ぶと、空になる。 */
+    takePinned: () => string[];
+    /** 必ず読むページの全部。 */
+    pinned: string[];
   },
 ): Promise<GetPageHtmlResult> {
   const input = event.input as { urls: string[]; loadDelayMs?: number };
-  ctx.emit.phase('scraping', `${input.urls.length} pages`);
+
+  // 必ず読むページを、頼まれた分の前に足す。エージェントが書き忘れても、読む。
+  // 設定の名前が「必ず読む」なので、頼み方の文（お願い）だけにせず、ここで守る。
+  const asked = new Set(input.urls.map(canonicalUrl));
+  const added = ctx.takePinned().filter((url) => !asked.has(canonicalUrl(url)));
+  if (added.length) ctx.emit.log(`pinned: added ${added.length} page(s) the agent did not ask for`);
+  const requested = [...added, ...input.urls];
+  ctx.emit.phase('scraping', `${requested.length} pages`);
 
   // 止める場所2：ページを開く前に、読ませたくない URL を断る。
   // 見るのは、ブラウザが実際に開く URL。形のおかしい URL は、ログイン済みのブラウザに渡さない。
   const allowed: string[] = [];
   const blocked: GetPageHtmlResult['failed'] = [];
-  for (const url of input.urls) {
-    if (isAllowedUrl(url, ctx.blockedSites)) allowed.push(url);
-    else blocked.push({ url, reason: "blocked by the user's settings" });
+  // 1回に開く数の上限は、ここでも守る。足した分だけ、エージェントが頼んだ後ろの方が外れる。
+  const overLimit: GetPageHtmlResult['failed'] = [];
+  for (const url of requested) {
+    if (!isAllowedUrl(url, ctx.blockedSites)) {
+      blocked.push({ url, reason: "blocked by the user's settings" });
+    } else if (allowed.length >= MAX_PAGES_PER_CALL) {
+      overLimit.push({ url, reason: `not loaded: one call opens at most ${MAX_PAGES_PER_CALL} pages` });
+    } else {
+      allowed.push(url);
+    }
   }
+
+  // どれが必ず読むページかを、ブラウザの側に教える。エージェントが書いた形（末尾の / など）でも見分ける。
+  // 読み方（RSS なら直接、そうでなければ見える所で）は、ブラウザの側が決める。agent-core は窓を知らない。
+  const pinnedKeys = new Set(ctx.pinned.map(canonicalUrl));
 
   // 1つも残らなければ、ブラウザに頼まない。取るためのウィンドウも開かない。
   const { pages: loaded, failed } = allowed.length
     ? await ctx.bridge.getPageHtml({
         urls: allowed,
         loadDelayMs: input.loadDelayMs ?? DEFAULTS.loadDelayMs,
+        pinned: allowed.filter((url) => pinnedKeys.has(canonicalUrl(url))),
       })
     : { pages: [], failed: [] };
 
@@ -393,7 +458,7 @@ async function runGetPageHtml(
   if (blocked.length) ctx.emit.log(`blocked: ${blocked.length} url(s)`);
 
   const refs: PageRef[] = [];
-  const mountFailures = [...blocked, ...failed];
+  const mountFailures = [...blocked, ...overLimit, ...failed];
 
   for (const page of pages) {
     try {
@@ -419,8 +484,13 @@ async function runGetPageHtml(
         // 違う場所を伝えると、モデルは無いファイルを探し続ける。
         mountPath: resource.mount_path,
         bytes: page.html.length,
+        // RSS を読んだものだと、エージェントに伝える。読み方の決まりが違う（指示文の「Articles from a feed」）。
+        ...(page.kind === 'feed' ? { kind: 'feed' as const } : {}),
       });
-      ctx.emit.log(`mounted ${page.url} -> ${resource.mount_path} (${page.html.length}b)`);
+      // 投稿（article）の数も記録に出す。タイムラインや RSS から何件取れたかを、人が確かめるため。
+      const posts = page.html.match(/<article[\s>]/g)?.length ?? 0;
+      const count = page.kind === 'feed' ? `, feed, ${posts} items` : posts ? `, ${posts} posts` : '';
+      ctx.emit.log(`mounted ${page.url} -> ${resource.mount_path} (${page.html.length}b${count})`);
     } catch (err) {
       mountFailures.push({ url: page.url, reason: `mount failed: ${String(err)}` });
     }

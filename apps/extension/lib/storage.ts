@@ -19,6 +19,7 @@ export const KEYS = {
   homepage: 'homepageData',
   systemPrompt: 'systemPrompt',
   blockedSites: 'blockedSites',
+  pinnedUrls: 'pinnedUrls',
   model: 'model',
   /** 作っている様子の写し。裏が眠っている間に開いたタブが、すぐに表示するため。間をあけて保存する。 */
   buildSnapshot: 'buildSnapshot',
@@ -39,6 +40,11 @@ export interface Settings {
   /** いつもの注文。毎回の頼み方に付け足される。 */
   systemPrompt: string;
   blockedSites: string[];
+  /**
+   * 必ず読むページ。履歴からは出てこない「誰を読むか」を、人が URL で渡す。ページの URL でも、RSS の URL でもよい。
+   * RSS は窓を開かずに読み、それ以外は窓を前に出して読む（lib/browser-bridge.ts）。
+   */
+  pinnedUrls: string[];
   model: HomepageModel;
   /** 何も保存されていなければ、有効。切りたい人が切る作り。 */
   autoRebuild: boolean;
@@ -63,6 +69,7 @@ export async function loadSettings(): Promise<Settings> {
     KEYS.apiKey,
     KEYS.systemPrompt,
     KEYS.blockedSites,
+    KEYS.pinnedUrls,
     KEYS.model,
     KEYS.autoRebuild,
   ]);
@@ -71,6 +78,7 @@ export async function loadSettings(): Promise<Settings> {
     apiKey: (s[KEYS.apiKey] as string | undefined) ?? null,
     systemPrompt: (s[KEYS.systemPrompt] as string | undefined) ?? '',
     blockedSites: (s[KEYS.blockedSites] as string[] | undefined) ?? [...DEFAULT_BLOCKED_SITES],
+    pinnedUrls: (s[KEYS.pinnedUrls] as string[] | undefined) ?? [],
     // 保存してあるモデルが、もう選べないものだったら、既定に戻す。
     model: MODEL_CHOICES.find((m) => m.id === model)?.id ?? DEFAULT_MODEL,
     autoRebuild: s[KEYS.autoRebuild] !== false,
@@ -78,7 +86,13 @@ export async function loadSettings(): Promise<Settings> {
 }
 
 export async function saveSetting<
-  K extends 'apiKey' | 'systemPrompt' | 'blockedSites' | 'model' | 'autoRebuild',
+  K extends
+    | 'apiKey'
+    | 'systemPrompt'
+    | 'blockedSites'
+    | 'pinnedUrls'
+    | 'model'
+    | 'autoRebuild',
 >(key: K, value: Settings[K]): Promise<void> {
   await browser.storage.local.set({ [KEYS[key]]: value });
 }

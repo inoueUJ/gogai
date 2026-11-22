@@ -1,5 +1,8 @@
 import { isPrivateAddress, type BrowserBridge, type ScrapedPage } from "@gogai/agent-core";
-import sanitizeHtml from "sanitize-html";
+
+import { cleanHtmlForLLM } from "./clean-html";
+import { fetchFeed } from "./feed";
+import { scraperWindowOptions } from "./scraper-window";
 
 type ScrapeReport = Awaited<ReturnType<BrowserBridge["getPageHtml"]>>;
 
@@ -17,6 +20,7 @@ interface ScrapeOptions {
   timeout?: number; // Maximum time to wait for a page in ms
   extractTimeout?: number; // Maximum time for one content-script extraction in ms
   concurrentTabs?: number; // Number of tabs to process concurrently
+  inFront?: boolean; // Bring the scraper window to the front so its pages are really visible
 }
 
 const DEFAULT_OPTIONS: Required<ScrapeOptions> = {
@@ -26,6 +30,7 @@ const DEFAULT_OPTIONS: Required<ScrapeOptions> = {
   timeout: 30000, // 30 seconds timeout
   extractTimeout: 20000, // 20 seconds per extraction attempt
   concurrentTabs: 3, // Process up to 3 tabs at once
+  inFront: false, // Stay behind, out of the user's way
 };
 
 /**
@@ -41,68 +46,13 @@ browser.webRequest.onResponseStarted.addListener(
   { urls: ["https://api.anthropic.com/*"], tabId: -1 },
 );
 
-/** Keep content and links; drop scripts, styles, attributes and empty wrappers. */
-function cleanHtmlForLLM(html: string) {
-  return sanitizeHtml(html, {
-    allowedTags: [
-      // Text content
-      "h1",
-      "h2",
-      "h3",
-      "h4",
-      "h5",
-      "h6",
-      "p",
-      "a",
-      "em",
-      "strong",
-      "b",
-      "i",
-      "blockquote",
-      "code",
-      "pre",
-      // Lists
-      "ul",
-      "ol",
-      "li",
-      // Tables
-      "table",
-      "thead",
-      "tbody",
-      "tr",
-      "th",
-      "td",
-      // Media
-      "img",
-      "figure",
-      "figcaption",
-      // Structure
-      "div",
-      "span",
-      "br",
-      "hr",
-    ],
-    allowedAttributes: {
-      a: ["href", "title"],
-      img: ["src", "alt", "title", "width", "height"],
-      td: ["colspan", "rowspan"],
-      th: ["colspan", "rowspan"],
-    },
-    // Remove empty tags
-    exclusiveFilter: (frame) => {
-      return !frame.text.trim() && !frame.tag.match(/^(img|br|hr)$/);
-    },
-  });
-}
-
-/** Scrape in a separate unfocused window so tabs don't flash in front of the user. */
-async function createScraperWindow(): Promise<number> {
-  const win = await browser.windows.create({
-    focused: false,
-    state: "normal",
-    width: 1200,
-    height: 800,
-  });
+/**
+ * Scrape in a separate window so tabs don't flash in front of the user. By
+ * default it stays behind and unfocused; see lib/scraper-window.ts for why it
+ * is given a blank page, and what staying behind costs.
+ */
+async function createScraperWindow(inFront: boolean): Promise<number> {
+  const win = await browser.windows.create(scraperWindowOptions(inFront));
   if (win?.id === undefined) throw new Error("Could not open the scraper window");
   return win.id;
 }
@@ -121,11 +71,25 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timeoutId));
 }
 
+/**
+ * Run tasks one after another. A window shows one tab at a time, so the
+ * "bring to front, scroll, read" step of each page has to take turns.
+ */
+function takeTurns() {
+  let last: Promise<unknown> = Promise.resolve();
+  return <T>(task: () => Promise<T>): Promise<T> => {
+    const run = last.then(task);
+    last = run.catch(() => {});
+    return run;
+  };
+}
+
 async function scrapeUrl(
   url: string,
   windowId: number,
   opts: Required<ScrapeOptions>,
-  addressOf: (tabId: number) => string | undefined
+  addressOf: (tabId: number) => string | undefined,
+  inTurn: ReturnType<typeof takeTurns>
 ): Promise<ScrapedPage | null> {
   let tabId: number | undefined;
   try {
@@ -158,14 +122,29 @@ async function scrapeUrl(
         // Scrolls to trigger lazy content, then returns { title, html }.
         // A page can stall the script indefinitely (throttled timers, a busy
         // main thread), and nothing else would ever end the build's scrape step.
-        const injectionResults = await withTimeout(
-          browser.scripting.executeScript({
-            target: { tabId },
-            files: ["/content-scripts/scraper.js"],
-          }),
-          opts.extractTimeout,
-          `Extracting ${url}`
-        );
+        const target = tabId;
+        const extract = () =>
+          withTimeout(
+            browser.scripting.executeScript({
+              target: { tabId: target },
+              files: ["/content-scripts/scraper.js"],
+            }),
+            opts.extractTimeout,
+            `Extracting ${url}`
+          );
+        // A hidden page does not react to scrolling: content that loads or is
+        // swapped in on scroll never appears (on an X list: 5 posts before the
+        // scroll, 5 after; visible, the same pass collects 20). A page is only
+        // visible as the shown tab of a window that is in front. So when the
+        // window was brought to the front, show each tab for its scroll pass,
+        // one at a time; the timeout starts with the turn, not the wait for it.
+        // Behind, showing the tab changes nothing, so pages are read side by side.
+        const injectionResults = opts.inFront
+          ? await inTurn(async () => {
+              await browser.tabs.update(target, { active: true }).catch(() => {});
+              return extract();
+            })
+          : await extract();
 
         if (
           injectionResults &&
@@ -254,7 +233,7 @@ export async function scrapeUrls(
   const failed: ScrapeReport["failed"] = [];
 
   // Create a separate window for scraping
-  const windowId = await createScraperWindow();
+  const windowId = await createScraperWindow(opts.inFront);
 
   // Before any tab loads: the address each tab's document was served from, last response wins.
   // Keyed by tab and read only for the scraper's own tabs: a windowId filter matches nothing
@@ -277,11 +256,13 @@ export async function scrapeUrls(
     // only its own slot, not a whole batch.
     const results: (ScrapedPage | null)[] = new Array(urls.length).fill(null);
     let next = 0;
+    // Pages still load side by side; only the scroll-and-read step takes turns.
+    const inTurn = takeTurns();
     const worker = async () => {
       while (next < urls.length) {
         const i = next++;
         const url = urls[i];
-        if (url !== undefined) results[i] = await scrapeUrl(url, windowId, opts, addressOf);
+        if (url !== undefined) results[i] = await scrapeUrl(url, windowId, opts, addressOf, inTurn);
       }
     };
     await Promise.all(Array.from({ length: Math.min(opts.concurrentTabs, urls.length) }, worker));
@@ -302,6 +283,63 @@ export async function scrapeUrls(
   }
 
   return { pages, failed };
+}
+
+/**
+ * 使う人が「必ず読むページ」に貼った URL を、まず RSS として読んでみる（lib/feed.ts）。窓は開かない。
+ * RSS でなかった URL は rest で返す。呼んだ側が、ブラウザで開く。
+ *
+ * ページと同じく、どのアドレスから届いたかを見る。外向きの名前が家の中のアドレスを指していたら、
+ * orchestrator が、送る前に捨てる（止める場所3）。拡張機能が自分で取りに行く分は、タブではなく
+ * 裏側（tabId -1）の通信として見える。上の、API のアドレスを覚える仕組みと同じ見え方。
+ */
+export async function readFeeds(urls: string[]): Promise<ScrapeReport & { rest: string[] }> {
+  const pages: ScrapedPage[] = [];
+  const failed: ScrapeReport["failed"] = [];
+  const rest: string[] = [];
+  if (urls.length === 0) return { pages, failed, rest };
+
+  // 着いた URL ごとの、つないだアドレス。転送されたら、最後に着いた先で見る。
+  const addresses = new Map<string, string | undefined>();
+  const recordAddress = (details: { url: string; ip?: string }) => {
+    addresses.set(details.url, details.ip);
+  };
+  const direct = apiAddress !== undefined && !isPrivateAddress(apiAddress);
+  if (direct) {
+    browser.webRequest.onResponseStarted.addListener(recordAddress, {
+      urls: ["http://*/*", "https://*/*"],
+      tabId: -1,
+    });
+  }
+
+  try {
+    const results = await Promise.all(urls.map((url) => fetchFeed(url)));
+    for (const [i, result] of results.entries()) {
+      const url = urls[i]!;
+      if (result.kind === "page") {
+        rest.push(url);
+      } else if (result.kind === "failed") {
+        failed.push({ url, reason: result.reason });
+      } else {
+        // 「どこから届いたか」の知らせは、取り終わるより少し遅れて届くことがある。少しだけ待つ。
+        for (let n = 0; direct && n < 10 && !addresses.has(result.finalUrl); n++) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        pages.push({
+          url,
+          finalUrl: result.finalUrl,
+          ip: addresses.get(result.finalUrl),
+          title: result.title,
+          html: result.html,
+          kind: "feed",
+        });
+      }
+    }
+  } finally {
+    browser.webRequest.onResponseStarted.removeListener(recordAddress);
+  }
+
+  return { pages, failed, rest };
 }
 
 async function waitForTabLoad(

@@ -12,7 +12,7 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-import { runHomepageBuild } from '@gogai/agent-core';
+import { checkPageContract, runHomepageBuild } from '@gogai/agent-core';
 
 import { FileKVStore, OUT_DIR, OUT_PATH, STATE_PATH, nodeBridge } from './node-bridge';
 
@@ -33,6 +33,8 @@ async function main() {
     bridge: nodeBridge,
     store,
     userSystemPrompt: process.env.HOMEPAGE_PROMPT,
+    // 必ず読むページ。カンマで区切る。ここはログインしていないので、公開のページでしか試せない。
+    pinnedUrls: process.env.HOMEPAGE_PINNED?.split(','),
     callbacks: {
       // 段階が変わったら見出しを出す（水色）。
       onPhase: (phase, detail) => {
@@ -60,16 +62,11 @@ async function main() {
   console.log(`written to   : ${OUT_PATH}`);
 
   // 形の確かめ。prompt.ts に書いた「出来上がりの決まり」を守っているか。
-  const checks: Array<[string, boolean]> = [
-    ['部品を default で外に出している', /export\s+default\s+(function\s+)?PersonalizedHomepage\b/.test(result.code)],
-    ['React を読み込んでいる', /import\s+React/.test(result.code)],
-    ['React 以外を読み込んでいない', !/from\s+['"](?!react['"])[^'"]+['"]/.test(result.code)],
-    ['本物のリンクがある', /https?:\/\//.test(result.code)],
-  ];
+  const checks = checkPageContract(result.code);
 
   console.log('\n========== CONTRACT ==========');
   let ok = true;
-  for (const [label, pass] of checks) {
+  for (const { label, pass } of checks) {
     console.log(`${pass ? '✅' : '❌'} ${label}`);
     if (!pass) ok = false;
   }

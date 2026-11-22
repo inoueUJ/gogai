@@ -10,7 +10,9 @@
     "agent:verify": "bun harness/verify-homepage.ts",
     "agent:resume-test": "bun harness/test-resume.ts crash && bun harness/test-resume.ts resume",
     "agent:retention": "bun harness/check-retention.ts",
-    "extension:test": "bun harness/test-extension.ts"
+    "extension:test": "bun harness/test-extension.ts",
+    "extension:focus": "bun harness/check-focus.ts",
+    "extension:egress": "bun harness/check-egress.ts"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

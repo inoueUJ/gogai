@@ -33,13 +33,16 @@ export const GET_HISTORY_SCHEMA: ToolInputSchema = {
   required: [],
 };
 
+/** Pages one getPageHtml call may open. The handler enforces it too, since pinned pages are added there. */
+export const MAX_PAGES_PER_CALL = 8;
+
 export const GET_PAGE_HTML_SCHEMA: ToolInputSchema = {
   type: "object",
   properties: {
     urls: {
       type: "array",
       minItems: 1,
-      maxItems: 8,
+      maxItems: MAX_PAGES_PER_CALL,
       items: { type: "string" },
       description:
         "URLs to load in real browser tabs. Authenticated, JS-rendered pages work — " +
