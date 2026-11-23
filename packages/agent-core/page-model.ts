@@ -14,12 +14,16 @@ import type { CatalogItem } from './types';
 export const MAX_ITEMS_PER_SECTION = 6;
 /** 一番上に出す数。 */
 export const TOP_COUNT = 3;
-/** 「新しい」とみなす長さ。 */
-export const FRESH_HOURS = 24;
-/** 前に載せた記事を、何日分覚えておくか。 */
+/**
+ * 記事が紙面に出られる日数。日時のある記事は出た時から、前に載せた記事は初めて載せた日から数える。
+ * 24時間では、週末をはさんだ月曜に、会社のブログの記事（金曜に出た）が全部消えた（docs/page-design.md）。
+ */
+export const FRESH_DAYS = 3;
+/** 前に載せた記事を、何日分覚えておくか。初めて載せた日を知るために、FRESH_DAYS より長く覚える。 */
 export const SHOWN_DAYS_KEPT = 7;
 
 const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 /** 時計のずれ。少し先の日時も、新しいとして受け取る。 */
 const CLOCK_SKEW_MS = HOUR_MS;
 
@@ -132,6 +136,15 @@ export function siteOf(url: string): string {
 }
 
 /**
+ * 日時が、紙面に載せられないほど古いか（FRESH_DAYS より前）。日時が無いか読めなければ、古いとしない。
+ * 新しさの決まりは、号外のこの1か所だけが持つ。フィードを AI に渡す前に抜くとき（lib/feed.ts）も、これを使う。
+ */
+export function isTooOld(date: string | undefined, now: Date): boolean {
+  const time = date ? Date.parse(date) : NaN;
+  return !Number.isNaN(time) && now.getTime() - time > FRESH_DAYS * DAY_MS;
+}
+
+/**
  * 同じ記事かを比べるための形。# より後ろと、末尾の / は見ない。http と https 以外は null。
  * AI が写した URL と、号外が読んだ URL を、この形で突き合わせる。
  */
@@ -160,7 +173,7 @@ export interface PageEntry {
   person?: boolean;
   site: string;
   siteName: string;
-  /** 日付が確かめられ、この24時間のもので、前の日までに載せていない。 */
+  /** 日付が確かめられ、この FRESH_DAYS 日のもので、前の日までに載せていない。 */
   fresh: boolean;
 }
 
@@ -194,8 +207,8 @@ export interface BuildPageInput {
   pinned: string[];
   /** 履歴のサイト。よく見る順。 */
   historyOrder: string[];
-  /** 前の日までに載せた記事（urlKey の形）。 */
-  previous: Set<string>;
+  /** 前の日までに載せた記事（urlKey の形）と、初めて載せてから何日たったか（shownDaysAgo）。 */
+  previous: Map<string, number>;
   now: Date;
 }
 
@@ -205,11 +218,14 @@ export interface BuildPageInput {
  * - セクションはサイトごと。並びは、貼ったサイト（貼った順）、履歴のサイト（よく見る順）、そのほか（読んだ順）。
  * - 同じ記事が2つのサイトのページにあれば、両方のセクションに出す。
  * - セクションの中は、新しい記事が先（AI の順）、そのあとに日付の無い記事と前に載せた記事（AI の順）。6件まで。
- * - 日付が確かめられて、24時間より古いものは載せない。
+ * - 日付が確かめられて、FRESH_DAYS 日より古いものは載せない。
+ * - 前に載せた記事は、初めて載せた日から FRESH_DAYS 日たったら載せない。日付の無い記事も、これで消える。
  * - 今日の3本は、新しい記事のうち、AI の順で先の3つ。
  * - クイズは、各セクションの1位が新しく、AI がクイズを付けていたときだけ。
+ *
+ * repeated は、前に載せた記事が紙面に何件出たか。同じ記事ばかり並んで、新しい記事が押し出されていないかを、記録で見る。
  */
-export function buildPageModel(input: BuildPageInput): { page: PageModel; dropped: string[] } {
+export function buildPageModel(input: BuildPageInput): { page: PageModel; dropped: string[]; repeated: number } {
   const { agent, sources, now } = input;
   const dropped: string[] = [];
 
@@ -248,13 +264,18 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
     // 日時と絵は、どのページにあったものでもよい。絵のある方を先に使う。
     const date = hits.map((h) => h.item.date).find(Boolean);
     const withImage = hits.find((h) => h.item.image?.startsWith('https://'));
-    const time = date ? Date.parse(date) : NaN;
-    if (!Number.isNaN(time) && now.getTime() - time > FRESH_HOURS * HOUR_MS) {
-      dropped.push(`24時間より古い：${item.url}`);
+    if (isTooOld(date, now)) {
+      dropped.push(`${FRESH_DAYS}日より古い：${item.url}`);
       continue;
     }
+    const shownAgo = input.previous.get(key);
+    if (shownAgo !== undefined && shownAgo >= FRESH_DAYS) {
+      dropped.push(`載せてから${FRESH_DAYS}日たった：${item.url}`);
+      continue;
+    }
+    const time = date ? Date.parse(date) : NaN;
     const dated = !Number.isNaN(time) && time <= now.getTime() + CLOCK_SKEW_MS;
-    const fresh = dated && !input.previous.has(key);
+    const fresh = dated && shownAgo === undefined;
     if (item.quiz) quizFor.set(key, item.quiz);
 
     let first: PageEntry | undefined;
@@ -301,8 +322,10 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
       return ga - gb || ia - ib;
     });
 
-  const shown = new Set(sections.flatMap((s) => s.items.map((e) => urlKey(e.url))));
+  const shownKeys = sections.flatMap((s) => s.items.map((e) => urlKey(e.url)));
+  const shown = new Set(shownKeys);
   const top = freshInOrder.filter((e) => shown.has(urlKey(e.url))).slice(0, TOP_COUNT);
+  const repeated = shownKeys.filter((key) => key && input.previous.has(key)).length;
 
   const quiz: QuizEntry[] = [];
   for (const section of sections) {
@@ -311,7 +334,7 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
     if (head && q) quiz.push({ url: head.url, site: section.site, siteName: section.name, ...q });
   }
 
-  return { page: { version: 2, builtAt: now.toISOString(), top, sections, quiz }, dropped };
+  return { page: { version: 2, builtAt: now.toISOString(), top, sections, quiz }, dropped, repeated };
 }
 
 // ---------------------------------------------------------------------------
@@ -335,10 +358,28 @@ function asHistory(value: unknown): ShownHistory {
   );
 }
 
-/** 前の日までに載せた記事。今日の分は入れない（今日の作り直しで、今日の記事が下がらないように）。 */
-export function previousUrlKeys(history: unknown, now: Date): Set<string> {
+/** 2026-11-23 の形の日付を、日の番号にする。時計の切り替え（夏時間）に左右されないよう、世界標準時で数える。 */
+function dayNumber(day: string): number {
+  const [y, m, d] = day.split('-').map(Number);
+  return Date.UTC(y!, m! - 1, d!) / DAY_MS;
+}
+
+/**
+ * 前の日までに載せた記事と、初めて載せてから何日たったか（きのう初めて載せたなら 1）。
+ * 今日の分は入れない（今日の作り直しで、今日の記事が下がらないように）。
+ */
+export function shownDaysAgo(history: unknown, now: Date): Map<string, number> {
   const today = localDay(now);
-  return new Set(asHistory(history).filter((d) => d.day < today).flatMap((d) => d.urls));
+  const shown = new Map<string, number>();
+  // 古い日から読むので、同じ記事が何日も載っていたら、初めて載せた日が残る。
+  const earlier = asHistory(history)
+    .filter((d) => d.day < today)
+    .sort((a, b) => a.day.localeCompare(b.day));
+  for (const { day, urls } of earlier) {
+    const days = dayNumber(today) - dayNumber(day);
+    for (const url of urls) if (!shown.has(url)) shown.set(url, days);
+  }
+  return shown;
 }
 
 /** 今日載せた記事を足し、古い日を捨てる。 */

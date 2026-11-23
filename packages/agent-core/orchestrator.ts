@@ -4,8 +4,8 @@ import { buildHistoryDigest, slugifyUrl } from './history-digest';
 import {
   buildPageModel,
   parseAgentPage,
-  previousUrlKeys,
   rememberShown,
+  shownDaysAgo,
   siteOf,
   type AgentPage,
   type PageSource,
@@ -373,17 +373,19 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
     // セクションに分けて並べるのは、ここ（page-model.ts）。
     const now = opts.now ?? new Date();
     const shown = await store.get<unknown>(STORAGE_KEYS.shownHistory);
-    const { page, dropped } = buildPageModel({
+    const { page, dropped, repeated } = buildPageModel({
       agent: delivered.page,
       sources: memo.sources,
       pinned,
       historyOrder: memo.history,
-      previous: previousUrlKeys(shown, now),
+      previous: shownDaysAgo(shown, now),
       now,
     });
     const items = page.sections.reduce((n, s) => n + s.items.length, 0);
+    // repeated は、前の日までに載せた記事が出た数。多い日が続くなら、新しい記事が押し出されている。
     emit.log(
       `page: ${page.sections.length} sections, ${items} items, top ${page.top.length}, quiz ${page.quiz.length}` +
+        (repeated ? `, repeated ${repeated}` : '') +
         (dropped.length ? `, dropped ${dropped.length}` : ''),
     );
     for (const reason of [...delivered.problems, ...dropped].slice(0, 10)) emit.log(`dropped: ${reason}`);

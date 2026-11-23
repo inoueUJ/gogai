@@ -11,7 +11,7 @@
  * htmlparser2 にも RSS を読む関数（parseFeed）がある。使わないのは、Atom で、記事のリンクではなく
  * フィード自身のリンク（rel="self"）を拾うことがあり、日時も「出した日」ではなく「直した日」を取るから。
  */
-import type { CatalogItem } from '@gogai/agent-core';
+import { FRESH_DAYS, isTooOld, type CatalogItem } from '@gogai/agent-core';
 import { DomUtils, parseDocument } from 'htmlparser2';
 
 import { looksLikePerson } from './page-items';
@@ -248,15 +248,17 @@ const esc = (s: string) =>
 
 /**
  * エージェントに渡す HTML。記事1つが <article> 1つ。題のリンク、<time datetime>、ひとこと。
- * 投稿と同じ部品（article と time）を使うので、指示文の「この24時間」の決まりが、そのまま使える。
+ * 投稿と同じ部品（article と time）を使う。どれが新しいかは、号外が日時で決める（agent-core の page-model.ts）。
  * 字は全部、こちらで書き直してから入れる。フィードに書いてあったタグは、1つも通さない。
+ * removedOld は、古すぎて先に抜いた記事の数。空に見えるフィードを、読めなかったと取り違えないように書く。
  */
-export function feedToHtml(feed: Feed, feedUrl: string): string {
+export function feedToHtml(feed: Feed, feedUrl: string, removedOld = 0): string {
   const lines = [
     `<h1>${esc(feed.title)}</h1>`,
     `<p>フィード（RSS か Atom）。号外が ${esc(feedUrl)} から直接読んだ。記事1つが article 1つで、新しい順。</p>`,
   ];
   if (feed.site) lines.push(`<p>サイト：<a href="${esc(feed.site)}">${esc(feed.site)}</a></p>`);
+  if (removedOld) lines.push(`<p>${FRESH_DAYS}日より古い記事は、紙面に載せられないので、号外が先に抜いた（${removedOld}件）。</p>`);
   if (feed.items.length === 0) lines.push('<p>記事が1つも無い。</p>');
   for (const item of feed.items) {
     lines.push('<article>', `<h2><a href="${esc(item.link)}">${esc(item.title)}</a></h2>`);
@@ -333,8 +335,15 @@ function decode(bytes: Uint8Array, contentType: string): string {
  * クッキーは送らない（credentials: 'omit'）。RSS は、ふつうログインしなくても読める。
  * ログインしないと見えないページ（SNS のリストなど）は、ここでは RSS ではないと分かるだけで、
  * 中身はブラウザが、ログインした状態で開いて読む。
+ *
+ * 紙面に載せられないほど古い記事（isTooOld）は、AI に渡す前にここで抜く。AI が選んでから号外が捨てると、
+ * そのぶん AI の枠が無駄になる。日時の無い記事は、古いか分からないので残す。
  */
-export async function fetchFeed(url: string, fetchFn: Fetch = (u, init) => fetch(u, init)): Promise<FeedFetch> {
+export async function fetchFeed(
+  url: string,
+  fetchFn: Fetch = (u, init) => fetch(u, init),
+  now: Date = new Date(),
+): Promise<FeedFetch> {
   let res: Response;
   try {
     res = await fetchFn(url, {
@@ -370,5 +379,12 @@ export async function fetchFeed(url: string, fetchFn: Fetch = (u, init) => fetch
   if (!feed) {
     return saysFeed ? { kind: 'failed', reason: 'feed: not a readable RSS or Atom document' } : { kind: 'page' };
   }
-  return { kind: 'feed', finalUrl, title: feed.title, html: feedToHtml(feed, finalUrl), items: feedItems(feed) };
+  const recent: Feed = { ...feed, items: feed.items.filter((item) => !isTooOld(item.date, now)) };
+  return {
+    kind: 'feed',
+    finalUrl,
+    title: feed.title,
+    html: feedToHtml(recent, finalUrl, feed.items.length - recent.items.length),
+    items: feedItems(recent),
+  };
 }

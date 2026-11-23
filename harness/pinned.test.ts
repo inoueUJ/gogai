@@ -77,10 +77,6 @@ describe("canonicalUrl", () => {
 describe("buildKickoffMessage", () => {
   const now = new Date("2026-11-16T21:02:11.000Z");
 
-  test("gives the clock in UTC, the form posts carry their time in", () => {
-    expect(buildKickoffMessage({ now })).toContain(`- ${KICKOFF_LABELS.now}：2026-11-16T21:02:11.000Z`);
-  });
-
   test("lists the pinned pages, one per line", () => {
     const message = buildKickoffMessage({ now, pinnedUrls: ["https://x.com/i/lists/123", "https://github.com/notifications"] });
     expect(message).toContain(KICKOFF_LABELS.pinned);
@@ -101,10 +97,16 @@ describe("buildKickoffMessage", () => {
 
 describe("the prompt and the tools agree", () => {
   test("the prompt names what the kickoff message and the cleaner hand it", () => {
-    // 頼み方の見出し（必ず読むページ、いまの時刻）と、掃除が残す形（article、time datetime）を、指示文が指している。
+    // 頼み方の見出し（必ず読むページ）と、掃除が残す形（article、time datetime）を、指示文が指している。
     // 言い回しではなく、同じ言葉を使っているかを見る。見出しは KICKOFF_LABELS の1か所で決まる。
-    for (const phrase of [KICKOFF_LABELS.pinned, KICKOFF_LABELS.now, BLOCKED_REASON, OUTPUT_PATH, "<article>", "<time datetime="]) {
+    for (const phrase of [KICKOFF_LABELS.pinned, BLOCKED_REASON, OUTPUT_PATH, "<article>", "<time datetime="]) {
       expect(HOMEPAGE_SYSTEM_PROMPT).toContain(phrase);
     }
+  });
+
+  test("the prompt has no rule of its own about how new an article must be: that is the page model's", () => {
+    // 新しさの決まりは page-model.ts の1か所だけ。指示文にも書くと、号外の数字を変えても、AI が先に捨てる。
+    expect(HOMEPAGE_SYSTEM_PROMPT).not.toMatch(/\d+\s*時間/);
+    expect(HOMEPAGE_SYSTEM_PROMPT).not.toMatch(/\d+\s*日(より|以内|まで)/);
   });
 });

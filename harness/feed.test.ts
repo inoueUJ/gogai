@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { FRESH_DAYS } from "@gogai/agent-core";
 import {
   FEED_MAX_BYTES,
   MAX_FEED_ITEMS,
@@ -103,7 +104,7 @@ describe("parseFeed: what is not a feed, and the limits", () => {
 });
 
 describe("feedToHtml", () => {
-  test("one <article> per item, with the title link and the time the prompt's 24-hour rule reads", () => {
+  test("one <article> per item, with the title link and the time", () => {
     const html = feedToHtml(parseFeed(RSS_20, "https://blog.test/feed.xml")!, "https://blog.test/feed.xml");
     expect(html.match(/<article>/g)).toHaveLength(4);
     expect(html).toContain('<h2><a href="https://blog.test/posts/map">Map&lt;string, number&gt; の使い方 &amp; その先</a></h2>');
@@ -137,11 +138,14 @@ describe("fetchFeed", () => {
       return res;
     };
   let lastInit: RequestInit | undefined;
+  /** 確かめ用のフィードの記事が、みな新しい時刻。 */
+  const NOW = new Date("2026-11-19T12:00:00Z");
 
   test("a feed: read directly, without cookies, from wherever it was redirected to", async () => {
     const result = await fetchFeed(
       "https://blog.test/feed",
       answer(RSS_20, { headers: { "content-type": "application/rss+xml" } }, "https://blog.test/feed.xml"),
+      NOW,
     );
     expect(result.kind).toBe("feed");
     if (result.kind !== "feed") return;
@@ -149,6 +153,20 @@ describe("fetchFeed", () => {
     expect(result.items).toHaveLength(4);
     expect(result.html).toContain("<article>");
     expect(lastInit?.credentials).toBe("omit");
+  });
+
+  test(`leaves out what is older than ${FRESH_DAYS} days before the agent reads it, keeps the undated, and says so`, async () => {
+    // 11/21 6時（世界標準時）。11/19 1時の記事は53時間前で残り、11/18 0時と 11/17 12時の記事は3日より古い。
+    const result = await fetchFeed(
+      "https://blog.test/feed.xml",
+      answer(RSS_20, { headers: { "content-type": "application/rss+xml" } }),
+      new Date("2026-11-21T06:00:00Z"),
+    );
+    if (result.kind !== "feed") throw new Error(result.kind);
+    expect(result.items.map((item) => item.url)).toEqual(["https://blog.test/posts/guid", "https://blog.test/posts/undated"]);
+    expect(result.html.match(/<article>/g)).toHaveLength(2);
+    expect(result.html).not.toContain("https://blog.test/posts/map");
+    expect(result.html).toContain(`${FRESH_DAYS}日より古い記事は、紙面に載せられないので、号外が先に抜いた（2件）`);
   });
 
   test("a feed served as text/html is still read: what decides is the content, not the label", async () => {
@@ -195,7 +213,7 @@ describe("fetchFeed", () => {
   test(`stops reading at ${FEED_MAX_BYTES / 1024 / 1024} MB, and still reads the items before that`, async () => {
     const huge = manyItemsFeed(20, 150_000); // 1つ約 450KB（あ は UTF-8 で3バイト）、全部で約 9MB
     expect(new TextEncoder().encode(huge).length).toBeGreaterThan(FEED_MAX_BYTES);
-    const result = await fetchFeed("https://many.test/feed", answer(huge, { headers: { "content-type": "application/rss+xml" } }));
+    const result = await fetchFeed("https://many.test/feed", answer(huge, { headers: { "content-type": "application/rss+xml" } }), NOW);
     expect(result.kind).toBe("feed");
     if (result.kind !== "feed") return;
     expect(result.items.length).toBeGreaterThan(0);

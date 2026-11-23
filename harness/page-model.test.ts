@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  FRESH_DAYS,
   MAX_ITEMS_PER_SECTION,
   SHOWN_DAYS_KEPT,
   buildPageModel,
   parseAgentPage,
-  previousUrlKeys,
   rememberShown,
+  shownDaysAgo,
   urlKey,
   type AgentPage,
   type CatalogItem,
@@ -42,7 +43,8 @@ const SOURCES: PageSource[] = [
   ], { pinned: true }),
   source("https://feed.test/feed", "feed.test", [
     { url: "https://feed.test/z1", date: hoursAgo(2), image: "https://feed.test/z1.png" },
-    { url: "https://feed.test/z2", date: hoursAgo(30) }, // 古い
+    { url: "https://feed.test/z2", date: hoursAgo(80) }, // 3日より古い
+    { url: "https://feed.test/z3", date: hoursAgo(61) }, // 週末をはさんだ月曜の、金曜の記事
   ], { pinned: true, kind: "feed", title: "フィードの名前" }),
 ];
 
@@ -61,11 +63,14 @@ const AGENT: AgentPage = {
     { url: "https://feed.test/z2", headline: "古い記事" },
     { url: "https://made-up.test/?q=secret", headline: "作った URL" },
     { url: "https://social.test/p/2", headline: "投稿2" },
+    { url: "https://feed.test/z3", headline: "金曜の記事" },
   ],
 };
 
-const build = (previous = new Set<string>()) =>
+const build = (previous = new Map<string, number>()) =>
   buildPageModel({ agent: AGENT, sources: SOURCES, pinned: PINNED, historyOrder: HISTORY, previous, now });
+/** 前の日までに載せた記事。初めて載せてから何日たったか。 */
+const shownBefore = (url: string, days: number) => new Map([[urlKey(url)!, days]]);
 
 describe("buildPageModel", () => {
   const { page, dropped } = build();
@@ -77,7 +82,7 @@ describe("buildPageModel", () => {
 
   test("inside a section: new items first, in the agent's order, then the undated ones", () => {
     expect(sections).toEqual([
-      ["feed.test", ["フィードの記事"]],
+      ["feed.test", ["フィードの記事", "金曜の記事"]],
       ["social.test", ["投稿1", "投稿2"]],
       ["blog.test", ["2つのサイトにある記事", "ブログの記事"]],
       ["news.test", ["2つのサイトにある記事", "日付の無い記事"]],
@@ -88,11 +93,16 @@ describe("buildPageModel", () => {
     expect(page.sections.filter((s) => s.items.some((e) => e.url === "https://news.test/n2"))).toHaveLength(2);
   });
 
-  test("drops a URL the pages did not contain, and a dated item older than 24 hours", () => {
+  test(`drops a URL the pages did not contain, and a dated item older than ${FRESH_DAYS} days`, () => {
     expect(dropped).toEqual([
-      "24時間より古い：https://feed.test/z2",
+      `${FRESH_DAYS}日より古い：https://feed.test/z2`,
       "読んだページに無い URL：https://made-up.test/?q=secret",
     ]);
+  });
+
+  test("an article from before the weekend is still new on Monday", () => {
+    const friday = page.sections[0]!.items.find((e) => e.headline === "金曜の記事");
+    expect(friday?.fresh).toBe(true);
   });
 
   test("today's top 3: the first three new items in the agent's order, never an undated one", () => {
@@ -123,17 +133,30 @@ describe("buildPageModel", () => {
       sources: [source("https://many.test/", "many.test", items)],
       pinned: [],
       historyOrder: [],
-      previous: new Set(),
+      previous: new Map(),
       now,
     });
     expect(page.sections[0]!.items).toHaveLength(MAX_ITEMS_PER_SECTION);
   });
 
   test("an article shown on an earlier day is not new: it moves down and leaves the top and the quiz", () => {
-    const { page } = build(new Set([urlKey("https://social.test/p/1")!]));
+    const { page } = build(shownBefore("https://social.test/p/1", 1));
     expect(page.sections[1]!.items.map((e) => e.headline)).toEqual(["投稿2", "投稿1"]);
     expect(page.top.map((e) => e.headline)).not.toContain("投稿1");
     expect(page.quiz.map((q) => q.question)).not.toContain("問い1");
+  });
+
+  test(`an article shown ${FRESH_DAYS} days ago leaves the page, even one without a date`, () => {
+    const { page, dropped } = build(shownBefore("https://news.test/n1", FRESH_DAYS));
+    expect(page.sections.flatMap((s) => s.items.map((e) => e.headline))).not.toContain("日付の無い記事");
+    expect(dropped).toContain(`載せてから${FRESH_DAYS}日たった：https://news.test/n1`);
+  });
+
+  test("counts how many of the shown articles were on an earlier day's page", () => {
+    expect(build().repeated).toBe(0);
+    expect(build(shownBefore("https://social.test/p/1", 1)).repeated).toBe(1);
+    // 2つのサイトのセクションに出る記事は、2つと数える（枠を2つ使っている）。
+    expect(build(shownBefore("https://news.test/n2", 2)).repeated).toBe(2);
   });
 });
 
@@ -143,16 +166,24 @@ describe("the articles shown on earlier days", () => {
 
   test("today's own articles never count as shown before (rebuilding today keeps them on top)", () => {
     const history = rememberShown([], page, now);
-    expect(previousUrlKeys(history, now).size).toBe(0);
-    expect(previousUrlKeys(history, new Date(2026, 10, 24, 7, 0)).has(urlKey("https://feed.test/z1")!)).toBe(true);
+    expect(shownDaysAgo(history, now).size).toBe(0);
+    expect(shownDaysAgo(history, new Date(2026, 10, 24, 7, 0)).get(urlKey("https://feed.test/z1")!)).toBe(1);
+  });
+
+  test("counts the days from the first day an article was shown", () => {
+    let history: unknown = [];
+    for (const day of [21, 22]) history = rememberShown(history, page, new Date(2026, 10, day, 7));
+    expect(shownDaysAgo(history, now).get(urlKey("https://feed.test/z1")!)).toBe(2);
+    // 月の変わり目も、日の数で数える。
+    expect(shownDaysAgo(history, new Date(2026, 11, 1, 7)).get(urlKey("https://feed.test/z1")!)).toBe(10);
   });
 
   test(`keeps ${SHOWN_DAYS_KEPT} days, and reads nothing from a broken saved value`, () => {
     let history: unknown = "cached";
     for (let d = 0; d < SHOWN_DAYS_KEPT + 3; d++) history = rememberShown(history, page, new Date(2026, 10, 10 + d, 7));
     expect((history as unknown[]).length).toBe(SHOWN_DAYS_KEPT);
-    expect(previousUrlKeys("cached", now).size).toBe(0);
-    expect(previousUrlKeys(rememberShown([], page, yesterday), now).size).toBeGreaterThan(0);
+    expect(shownDaysAgo("cached", now).size).toBe(0);
+    expect(shownDaysAgo(rememberShown([], page, yesterday), now).size).toBeGreaterThan(0);
   });
 });
 
