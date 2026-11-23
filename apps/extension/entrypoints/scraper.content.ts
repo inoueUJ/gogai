@@ -2,16 +2,16 @@
  * Injected on demand by lib/scraper.ts (never auto-registered). Scrolls the page
  * to trigger lazy-loaded content, then returns its title and body HTML.
  *
- * A feed that keeps only the posts near the viewport in the page (X, and other
- * long timelines) has thrown most of them away again by the time the scroll
+ * A feed that keeps only the posts near the viewport in the page (long social
+ * timelines) has thrown most of them away again by the time the scroll
  * ends. So posts are also collected on the way down, and the ones the page no
  * longer holds are added to what is returned.
  */
 export default defineContentScript({
   registration: "runtime",
   main() {
-    // The scraper window can be the one in front (the "bring the window in front"
-    // setting), and then it is the one that gets the keyboard. Someone typing in
+    // The scraper window is brought to the front while it reads a pinned page that
+    // is not a feed (lib/read-pages.ts), and then it gets the keyboard. Someone typing in
     // another window at the moment it comes forward is suddenly typing into this
     // page: a logged-in site, where a single key can like or repost. Nobody is
     // meant to use this page, so from here on it takes no keys and no clicks.

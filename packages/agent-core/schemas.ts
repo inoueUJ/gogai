@@ -1,11 +1,11 @@
 /**
- * Input schemas for the two custom tools. The caps live in the schema, not just
- * the handler, so the model can see the ceiling it is working against.
+ * 2つの独自の道具に渡す値の形。上限は、受け取る側だけでなく、ここにも書く。
+ * モデルが、どこまで頼めるかを見られるように。説明の字は、モデルが読む。
  */
 
 /**
- * Structurally compatible with the SDK's `BetaManagedAgentsCustomToolInputSchema`,
- * which wants a mutable `required` and an open index signature.
+ * SDK の `BetaManagedAgentsCustomToolInputSchema` と形が合うもの。
+ * SDK は、書き換えられる `required` と、何でも入る添字を求める。
  */
 export interface ToolInputSchema {
   type: "object";
@@ -21,19 +21,19 @@ export const GET_HISTORY_SCHEMA: ToolInputSchema = {
       type: "integer",
       minimum: 1,
       maximum: 90,
-      description: "How many days of history to analyze. Default 14.",
+      description: "何日分の履歴を見るか。決めなければ14。",
     },
     maxResults: {
       type: "integer",
       minimum: 1,
       maximum: 50,
-      description: "Top N domains by relevance score. Default 30.",
+      description: "点数の高い順に、何サイトまで返すか。決めなければ30。",
     },
   },
   required: [],
 };
 
-/** Pages one getPageHtml call may open. The handler enforces it too, since pinned pages are added there. */
+/** getPageHtml を1回呼んで開けるページの数。必ず読むページはそこで足すので、受け取る側でも守る。 */
 export const MAX_PAGES_PER_CALL = 8;
 
 export const GET_PAGE_HTML_SCHEMA: ToolInputSchema = {
@@ -45,14 +45,14 @@ export const GET_PAGE_HTML_SCHEMA: ToolInputSchema = {
       maxItems: MAX_PAGES_PER_CALL,
       items: { type: "string" },
       description:
-        "URLs to load in real browser tabs. Authenticated, JS-rendered pages work — " +
-        "this is the user's own logged-in browser, not a fetch from a datacenter.",
+        "本物のブラウザのタブで開く URL。ログインが要るページも、JavaScript で作られるページも読める。" +
+        "データセンターから取るのではなく、使う人の、ログインしたブラウザで開く。",
     },
     loadDelayMs: {
       type: "integer",
       minimum: 0,
       maximum: 30000,
-      description: "Extra wait after load, for lazy-rendered content. Default 8000.",
+      description: "読み込みのあと、遅れて出る中身のために、さらに待つ長さ（ミリ秒）。決めなければ8000。",
     },
   },
   required: ["urls"],
@@ -62,6 +62,6 @@ export const DEFAULTS = {
   daysToAnalyze: 14,
   maxResults: 30,
   loadDelayMs: 8000,
-  /** Cap on titles carried per domain in the digest. */
+  /** 1サイトごとに渡す、ページの題の例の数。 */
   sampleTitles: 5,
 } as const;

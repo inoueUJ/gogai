@@ -9,13 +9,16 @@ import { join } from 'node:path';
 
 import type { BrowserBridge, KVStore, RawSiteMetadata, ScrapedPage } from '@gogai/agent-core';
 
+import { cleanHtmlForLLM } from '../apps/extension/lib/clean-html';
 import { fetchFeed } from '../apps/extension/lib/feed';
+import { itemsFromHtml } from '../apps/extension/lib/page-items';
+import { readPages, type PageReaders } from '../apps/extension/lib/read-pages';
 
 /** harness が覚えておくもの（エージェントと環境の ID）の置き場。このスクリプトの隣に作る。 */
 export const STATE_PATH = join(import.meta.dir, '.agent-state.json');
-/** できたページの置き場。 */
+/** できた紙面（号外が組み立てたデータ）の置き場。 */
 export const OUT_DIR = join(import.meta.dir, 'out');
-export const OUT_PATH = join(OUT_DIR, 'homepage.tsx');
+export const OUT_PATH = join(OUT_DIR, 'homepage.json');
 
 /** KVStore の、JSON ファイル版。拡張機能では chrome.storage.local がこの役をする。 */
 export class FileKVStore implements KVStore {
@@ -84,21 +87,61 @@ export function fixtureHistory(now = Date.now()): RawSiteMetadata[] {
 
 const USER_AGENT = 'Mozilla/5.0 (homepage-agent-harness)';
 
-/** 拡張機能の lib/scraper.ts がやる掃除の、おおざっぱな代役。 */
-function cleanHtml(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/\son\w+="[^"]*"/gi, '')
-    .replace(/\n{3,}/g, '\n\n');
-}
-
 function titleOf(html: string, url: string): string {
   const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   return m ? m[1].trim().slice(0, 200) : url;
 }
+
+const withAgent = (init?: RequestInit): RequestInit => ({
+  ...init,
+  headers: { ...(init?.headers as Record<string, string>), 'user-agent': USER_AGENT },
+});
+
+/**
+ * 拡張機能と同じ読み分け（apps/extension/lib/read-pages.ts）を、ターミナルからの取得で動かす。
+ * 必ず読むページは、まずフィードとして読む。ページは、拡張機能と同じ掃除（clean-html.ts）をして、
+ * 同じやり方で記事を抜き出す（page-items.ts）。窓は無いので、前でも裏でも同じ取り方。
+ */
+const nodeReaders: PageReaders = {
+  async readFeeds(urls) {
+    const pages: ScrapedPage[] = [];
+    const failed: Array<{ url: string; reason: string }> = [];
+    const rest: string[] = [];
+    for (const [i, result] of (await Promise.all(urls.map((url) => fetchFeed(url, (u, init) => fetch(u, withAgent(init)))))).entries()) {
+      const url = urls[i]!;
+      if (result.kind === 'feed') {
+        pages.push({ url, finalUrl: result.finalUrl, title: result.title, html: result.html, kind: 'feed', items: result.items });
+      } else if (result.kind === 'failed') {
+        failed.push({ url, reason: result.reason });
+      } else {
+        rest.push(url);
+      }
+    }
+    return { pages, failed, rest };
+  },
+
+  async scrape(urls) {
+    const pages: ScrapedPage[] = [];
+    const failed: Array<{ url: string; reason: string }> = [];
+    await Promise.all(
+      urls.map(async (url) => {
+        try {
+          const res = await fetch(url, withAgent({ signal: AbortSignal.timeout(20_000) }));
+          if (!res.ok) {
+            failed.push({ url, reason: `HTTP ${res.status}` });
+            return;
+          }
+          const raw = await res.text();
+          const html = cleanHtmlForLLM(raw, res.url || url);
+          pages.push({ url, finalUrl: res.url || url, title: titleOf(raw, url), html, items: itemsFromHtml(html) });
+        } catch (err) {
+          failed.push({ url, reason: String(err) });
+        }
+      }),
+    );
+    return { pages, failed };
+  },
+};
 
 /**
  * BrowserBridge の、にせもの版。本物は拡張機能が chrome.history と chrome.tabs で用意する。
@@ -113,44 +156,5 @@ export const nodeBridge: BrowserBridge = {
     return { sites, totalSitesSeen: sites.length };
   },
 
-  async getPageHtml({ urls, pinned = [] }) {
-    const pages: ScrapedPage[] = [];
-    const failed: Array<{ url: string; reason: string }> = [];
-    const mine = new Set(pinned);
-
-    await Promise.all(
-      urls.map(async (url) => {
-        // 必ず読むページは、拡張機能と同じく、まず RSS として読んでみる（apps/extension/lib/feed.ts）。
-        if (mine.has(url)) {
-          const feed = await fetchFeed(url, (u, init) =>
-            fetch(u, { ...init, headers: { ...(init?.headers as Record<string, string>), 'user-agent': USER_AGENT } }),
-          );
-          if (feed.kind === 'feed') {
-            pages.push({ url, finalUrl: feed.finalUrl, title: feed.title, html: feed.html, kind: 'feed' });
-            return;
-          }
-          if (feed.kind === 'failed') {
-            failed.push({ url, reason: feed.reason });
-            return;
-          }
-        }
-        try {
-          const res = await fetch(url, {
-            headers: { 'user-agent': USER_AGENT },
-            signal: AbortSignal.timeout(20_000),
-          });
-          if (!res.ok) {
-            failed.push({ url, reason: `HTTP ${res.status}` });
-            return;
-          }
-          const raw = await res.text();
-          pages.push({ url, title: titleOf(raw, url), html: cleanHtml(raw) });
-        } catch (err) {
-          failed.push({ url, reason: String(err) });
-        }
-      }),
-    );
-
-    return { pages, failed };
-  },
+  getPageHtml: ({ urls, pinned = [] }) => readPages(urls, pinned, nodeReaders),
 };

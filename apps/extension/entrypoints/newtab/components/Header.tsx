@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { faviconUrl } from "@/lib/favicon";
 
 /**
  * 右側に並べるリンク。上から順に、左から並ぶ。
@@ -14,20 +15,10 @@ const LINKS = [
 ] as const;
 
 /**
- * そのサイトのアイコン（タブに出る絵）の場所。Chrome が覚えているものを借りる（favicon の権限）。
- * 絵そのものは、この拡張機能に入れていない。1度も開いたことの無いサイトは、地球儀の絵になる。
- */
-function iconOf(pageUrl: string): string {
-  return `chrome-extension://${browser.runtime.id}/_favicon/?pageUrl=${encodeURIComponent(pageUrl)}&size=32`;
-}
-
-/**
  * 新しいタブの一番上に、いつも同じ形で出る帯。真ん中に検索窓、右にアイコンのリンクとボタン。
  * 形は、使ってみて決め直した（2026-11-18）。初めは「左に小さく四角い検索窓、右に字のリンク」だった。
  *
- * エージェントが書くページ（sandbox）の中ではなく、拡張機能自身の画面に置く。理由は2つ。
- * - sandbox は chrome.* を持たない。だから、中からは chrome.search を呼べない。
- * - ここは毎日同じ場所にあってほしい。作っている最中でも、まだ1枚も無くても出したい。
+ * ここは毎日同じ場所にあってほしい。作っている最中でも、紙面がまだ1枚も無くても出す。
  */
 export function Header({ children }: { children?: ReactNode }) {
   const [text, setText] = useState("");
@@ -63,7 +54,7 @@ export function Header({ children }: { children?: ReactNode }) {
           {LINKS.map((link) => (
             // 絵だけだと、どこへ行くかが字で残らない。名前は、読み上げ（aria-label）と、乗せたときの札（title）で出す。
             <a key={link.url} href={link.url} title={link.label} aria-label={link.label}>
-              <img src={iconOf(link.url)} alt="" width={20} height={20} />
+              <img src={faviconUrl(link.url)} alt="" width={20} height={20} />
             </a>
           ))}
         </nav>

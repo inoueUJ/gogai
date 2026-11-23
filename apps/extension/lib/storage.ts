@@ -5,6 +5,7 @@ import {
   STORAGE_KEYS as AGENT_KEYS,
   type HomepageModel,
   type KVStore,
+  type PageModel,
 } from '@gogai/agent-core';
 
 /**
@@ -14,7 +15,7 @@ import {
  * 自分で動かす道具ならこれでよい。配るならだめ。
  */
 export const KEYS = {
-  // agent-core が覚えるもの（キー、エージェントと環境の ID、動いているセッション、送ったファイル）
+  // agent-core が覚えるもの（キー、エージェントと環境の ID、動いているセッション、送ったファイル、載せた記事）
   ...AGENT_KEYS,
   homepage: 'homepageData',
   systemPrompt: 'systemPrompt',
@@ -29,8 +30,8 @@ export const KEYS = {
 } as const;
 
 export interface Homepage {
-  /** エージェントが書いた TSX のコード。そのまま保存する。 */
-  code: string;
+  /** 号外が組み立てた紙面（agent-core の page-model.ts）。新しいタブが、このまま描く。 */
+  page: PageModel;
   /** 作った時刻。 */
   timestamp: string;
 }
@@ -41,8 +42,8 @@ export interface Settings {
   systemPrompt: string;
   blockedSites: string[];
   /**
-   * 必ず読むページ。履歴からは出てこない「誰を読むか」を、人が URL で渡す。ページの URL でも、RSS の URL でもよい。
-   * RSS は窓を開かずに読み、それ以外は窓を前に出して読む（lib/browser-bridge.ts）。
+   * 必ず読むページ。履歴からは出てこない「誰を読むか」を、人が URL で渡す。ページの URL でも、フィードの URL でもよい。
+   * フィードは窓を開かずに読み、それ以外は窓を前に出して読む（lib/read-pages.ts）。
    */
   pinnedUrls: string[];
   model: HomepageModel;
@@ -97,11 +98,16 @@ export async function saveSetting<
   await browser.storage.local.set({ [KEYS[key]]: value });
 }
 
+/**
+ * 前に作った紙面。前の形（エージェントが書いたコード）のままなら、無いものとして扱う。
+ * 前の形は、もう描けない。次に作るまで「今日のページを作る」が出る。
+ */
 export async function loadHomepage(): Promise<Homepage | undefined> {
-  return extensionStore.get<Homepage>(KEYS.homepage);
+  const saved = await extensionStore.get<Partial<Homepage>>(KEYS.homepage);
+  return saved?.page?.version === 2 && typeof saved.timestamp === 'string' ? (saved as Homepage) : undefined;
 }
 
-export async function saveHomepage(code: string): Promise<void> {
-  const homepage: Homepage = { code, timestamp: new Date().toISOString() };
+export async function saveHomepage(page: PageModel): Promise<void> {
+  const homepage: Homepage = { page, timestamp: new Date().toISOString() };
   await extensionStore.set(KEYS.homepage, homepage);
 }

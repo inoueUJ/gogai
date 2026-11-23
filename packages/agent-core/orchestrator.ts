@@ -1,9 +1,17 @@
 import type Anthropic from '@anthropic-ai/sdk';
 
 import { buildHistoryDigest, slugifyUrl } from './history-digest';
-import { contractViolations } from './page-contract';
+import {
+  buildPageModel,
+  parseAgentPage,
+  previousUrlKeys,
+  rememberShown,
+  siteOf,
+  type AgentPage,
+  type PageSource,
+} from './page-model';
 import { canonicalUrl, parsePinnedUrls } from './pinned';
-import { OUTPUT_PATH, buildKickoffMessage } from './prompt';
+import { BLOCKED_REASON, OUTPUT_PATH, buildKickoffMessage } from './prompt';
 import { DEFAULTS, MAX_PAGES_PER_CALL } from './schemas';
 import {
   DEFAULT_BLOCKED_SITES,
@@ -39,8 +47,30 @@ const MANAGED_AGENTS_BETA = 'managed-agents-2026-04-01';
 /** 切れた流れを、何回までつなぎ直すか。これを超えたら、あきらめる。 */
 const MAX_STREAM_RECONNECTS = 20;
 
+/** 1回の getPageHtml で開ける数を超えた分に、結果で書く理由。 */
+export const OVER_LIMIT_REASON = `読んでいない：1回に開けるのは${MAX_PAGES_PER_CALL}ページまで`;
+
 /** どこに置いてと頼んでも、ファイルはこの下に置かれる。だから最初からここを頼む。 */
 const UPLOAD_ROOT = '/mnt/session/uploads';
+
+/**
+ * 作っている最中に覚えておくもの。紙面を組み立てるときに要る（page-model.ts）。
+ * 裏が眠らされて再開しても失わないように、保存場所に置く。終わったら消す。
+ */
+interface BuildMemo {
+  sessionId: string;
+  /** 履歴のサイト。よく見る順。 */
+  history: string[];
+  /** 読んで作業場に置いたページと、そこから号外が抜き出した記事。 */
+  sources: PageSource[];
+}
+
+async function loadMemo(store: KVStore, sessionId: string): Promise<BuildMemo> {
+  const saved = await store.get<BuildMemo>(STORAGE_KEYS.buildMemo);
+  const usable =
+    saved && typeof saved === 'object' && saved.sessionId === sessionId && Array.isArray(saved.sources) && Array.isArray(saved.history);
+  return usable ? saved : { sessionId, history: [], sources: [] };
+}
 
 export interface RunOptions {
   client: Anthropic;
@@ -108,6 +138,9 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
 
   let finalMessage = '';
 
+  const memo = await loadMemo(store, sessionId);
+  const saveMemo = () => store.set(STORAGE_KEYS.buildMemo, memo);
+
   /** いまの「読まないサイト」。呼ぶたびに読み直す。 */
   const currentBlockedSites = async () =>
     normalizeBlockList(
@@ -115,16 +148,10 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
         DEFAULT_BLOCKED_SITES,
     );
 
-  // 必ず読むページのうち、まだ開いていないもの。最初にページを取るとき、頼まれた分へ足して、空にする。
-  // 中身は、下の try の中で入れる（そこで失敗しても、後片付けが走るように）。
-  let pinnedPending: string[] = [];
-  // 必ず読むページの全部。ページを取るたびに、どれが必ず読むページかを、ブラウザの側に教えるのに使う。
-  let pinnedAll: string[] = [];
-  const takePinned = () => {
-    const urls = pinnedPending;
-    pinnedPending = [];
-    return urls;
-  };
+  // 必ず読むページ。中身は、下の try の中で入れる（そこで失敗しても、後片付けが走るように）。
+  let pinned: string[] = [];
+  // 必ず読むページを、もう頼まれた分へ足したか。足すのは、ページを頼まれた最初の1回だけ。
+  let pinnedAdded = false;
 
   /** 道具を動かす。失敗しても投げず、「失敗した」という結果にして返す。 */
   const runTool = async (event: CustomToolUse): Promise<{ is_error?: true; text: string }> => {
@@ -132,21 +159,31 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
       const blockedSites = await currentBlockedSites();
       let result: GetHistoryResult | GetPageHtmlResult;
       switch (event.name) {
-        case 'getHistory':
-          result = await runGetHistory(event, bridge, emit, blockedSites);
+        case 'getHistory': {
+          const digest = await runGetHistory(event, bridge, emit, blockedSites);
+          memo.history = digest.sites.map((site) => site.domain);
+          await saveMemo();
+          result = digest;
           break;
-        case 'getPageHtml':
-          result = await runGetPageHtml(event, {
+        }
+        case 'getPageHtml': {
+          const addPinned = !pinnedAdded;
+          pinnedAdded = true;
+          const read = await runGetPageHtml(event, {
             client,
             bridge,
             sessionId,
             rememberUpload,
             emit,
             blockedSites,
-            takePinned,
-            pinned: pinnedAll,
+            pinned,
+            addPinned,
           });
+          memo.sources.push(...read.sources);
+          await saveMemo();
+          result = read.result;
           break;
+        }
         default:
           throw new Error(`Unknown custom tool: ${event.name}`);
       }
@@ -213,9 +250,7 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
   try {
     // 書かれた行を、読むページに直す。「読まないサイト」に入っているものは、ここで落ちる。
     // 開く直前にも、もう一度確かめる（止める場所2）。
-    const pinned = parsePinnedUrls(opts.pinnedUrls ?? [], await currentBlockedSites()).urls;
-    pinnedPending = [...pinned];
-    pinnedAll = pinned;
+    pinned = parsePinnedUrls(opts.pinnedUrls ?? [], await currentBlockedSites()).urls;
     if (pinned.length) emit.log(`pinned: ${pinned.length} page(s)`);
 
     const seen = new Set<string>(); // 見た出来事の ID。同じ出来事を2回数えない。
@@ -254,7 +289,7 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
       // 再開のとき、その1回がもう済んでいれば（記録の中に、返事の届いた getPageHtml があれば）、もう足さない。
       // これが無いと、再開のたびに同じページを取り直して、送り直す。
       if (history.some((e) => e.type === 'agent.custom_tool_use' && e.name === 'getPageHtml' && answered.has(e.id))) {
-        pinnedPending = [];
+        pinnedAdded = true;
       }
       for (const event of history) {
         if (seen.has(event.id)) continue;
@@ -333,13 +368,28 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
     }
 
     emit.phase('writing');
-    const code = await collectDeliverable(client, sessionId, finalMessage, emit);
-    // 指示文は、お願いでしかない。できたページが「出来上がりの決まり」を破っていたら、記録に残す。
-    // 止めはしない。破っていても表示はできるし、sandbox の壁は、決まりを守るかどうかに頼っていない。
-    const broken = contractViolations(code.code);
-    emit.log(broken.length ? `contract: ${broken.length} broken — ${broken.join(' / ')}` : 'contract: ok');
+    const delivered = await collectDeliverable(client, sessionId, finalMessage, emit);
+    // AI が書いたのは判断だけ。URL が本当に読んだページにあるかを確かめ、日時と絵を埋め、
+    // セクションに分けて並べるのは、ここ（page-model.ts）。
+    const now = opts.now ?? new Date();
+    const shown = await store.get<unknown>(STORAGE_KEYS.shownHistory);
+    const { page, dropped } = buildPageModel({
+      agent: delivered.page,
+      sources: memo.sources,
+      pinned,
+      historyOrder: memo.history,
+      previous: previousUrlKeys(shown, now),
+      now,
+    });
+    const items = page.sections.reduce((n, s) => n + s.items.length, 0);
+    emit.log(
+      `page: ${page.sections.length} sections, ${items} items, top ${page.top.length}, quiz ${page.quiz.length}` +
+        (dropped.length ? `, dropped ${dropped.length}` : ''),
+    );
+    for (const reason of [...delivered.problems, ...dropped].slice(0, 10)) emit.log(`dropped: ${reason}`);
+    if (page.sections.length) await store.set(STORAGE_KEYS.shownHistory, rememberShown(shown, page, now));
     emit.phase('done');
-    return { code: code.code, sessionId, source: code.source };
+    return { page, sessionId, source: delivered.source };
   } finally {
     // 決まり4：最後に必ず消す。
     // やりとりの記録には、送った履歴とページの中身が全部入っている。
@@ -351,6 +401,7 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
       emit.log(`session ${sessionId} was not deleted: ${String(err)}`),
     );
     await store.remove(STORAGE_KEYS.activeSessionId);
+    await store.remove(STORAGE_KEYS.buildMemo);
   }
 }
 
@@ -401,18 +452,18 @@ async function runGetPageHtml(
     rememberUpload: (id: string) => Promise<void>;
     emit: Emit;
     blockedSites: string[];
-    /** 必ず読むページのうち、まだ開いていないもの。呼ぶと、空になる。 */
-    takePinned: () => string[];
     /** 必ず読むページの全部。 */
     pinned: string[];
+    /** 必ず読むページを、頼まれた分へ足すか。最初の1回だけ足す。 */
+    addPinned: boolean;
   },
-): Promise<GetPageHtmlResult> {
+): Promise<{ result: GetPageHtmlResult; sources: PageSource[] }> {
   const input = event.input as { urls: string[]; loadDelayMs?: number };
 
   // 必ず読むページを、頼まれた分の前に足す。エージェントが書き忘れても、読む。
   // 設定の名前が「必ず読む」なので、頼み方の文（お願い）だけにせず、ここで守る。
   const asked = new Set(input.urls.map(canonicalUrl));
-  const added = ctx.takePinned().filter((url) => !asked.has(canonicalUrl(url)));
+  const added = ctx.addPinned ? ctx.pinned.filter((url) => !asked.has(canonicalUrl(url))) : [];
   if (added.length) ctx.emit.log(`pinned: added ${added.length} page(s) the agent did not ask for`);
   const requested = [...added, ...input.urls];
   ctx.emit.phase('scraping', `${requested.length} pages`);
@@ -425,9 +476,9 @@ async function runGetPageHtml(
   const overLimit: GetPageHtmlResult['failed'] = [];
   for (const url of requested) {
     if (!isAllowedUrl(url, ctx.blockedSites)) {
-      blocked.push({ url, reason: "blocked by the user's settings" });
+      blocked.push({ url, reason: BLOCKED_REASON });
     } else if (allowed.length >= MAX_PAGES_PER_CALL) {
-      overLimit.push({ url, reason: `not loaded: one call opens at most ${MAX_PAGES_PER_CALL} pages` });
+      overLimit.push({ url, reason: OVER_LIMIT_REASON });
     } else {
       allowed.push(url);
     }
@@ -452,12 +503,13 @@ async function runGetPageHtml(
   const pages = loaded.filter((page) => {
     const urlAllowed = !page.finalUrl || isAllowedUrl(page.finalUrl, ctx.blockedSites);
     if (urlAllowed && !(page.ip && isPrivateAddress(page.ip))) return true;
-    blocked.push({ url: page.url, reason: "blocked by the user's settings" });
+    blocked.push({ url: page.url, reason: BLOCKED_REASON });
     return false;
   });
   if (blocked.length) ctx.emit.log(`blocked: ${blocked.length} url(s)`);
 
   const refs: PageRef[] = [];
+  const sources: PageSource[] = [];
   const mountFailures = [...blocked, ...overLimit, ...failed];
 
   for (const page of pages) {
@@ -484,47 +536,49 @@ async function runGetPageHtml(
         // 違う場所を伝えると、モデルは無いファイルを探し続ける。
         mountPath: resource.mount_path,
         bytes: page.html.length,
-        // RSS を読んだものだと、エージェントに伝える。読み方の決まりが違う（指示文の「Articles from a feed」）。
+        // フィードを読んだものだと、エージェントに伝える。読み方の決まりが違う（指示文の「フィードの記事」）。
         ...(page.kind === 'feed' ? { kind: 'feed' as const } : {}),
       });
-      // 投稿（article）の数も記録に出す。タイムラインや RSS から何件取れたかを、人が確かめるため。
+      // 紙面を組み立てるときに、AI が写した URL を突き合わせる相手。
+      sources.push({
+        url: page.url,
+        site: siteOf(page.finalUrl ?? page.url) || siteOf(page.url),
+        title: page.title,
+        ...(page.kind === 'feed' ? { kind: 'feed' as const } : {}),
+        pinned: pinnedKeys.has(canonicalUrl(page.url)),
+        items: page.items ?? [],
+      });
+      // 投稿（article）の数も記録に出す。タイムラインやフィードから何件取れたかを、人が確かめるため。
       const posts = page.html.match(/<article[\s>]/g)?.length ?? 0;
       const count = page.kind === 'feed' ? `, feed, ${posts} items` : posts ? `, ${posts} posts` : '';
       ctx.emit.log(`mounted ${page.url} -> ${resource.mount_path} (${page.html.length}b${count})`);
     } catch (err) {
-      mountFailures.push({ url: page.url, reason: `mount failed: ${String(err)}` });
+      mountFailures.push({ url: page.url, reason: `作業場に置けなかった：${String(err)}` });
     }
   }
 
   if (refs.length === 0 && mountFailures.length > 0 && blocked.length === 0) {
     throw new Error(
-      `No pages could be mounted. Failures: ${mountFailures
-        .map((f) => `${f.url} (${f.reason})`)
-        .join('; ')}`,
+      `ページを1つも作業場に置けなかった。読めなかったもの：${mountFailures
+        .map((f) => `${f.url}（${f.reason}）`)
+        .join('、')}`,
     );
   }
 
-  return { pages: refs, failed: mountFailures };
+  return { result: { pages: refs, failed: mountFailures }, sources };
 }
 
 // ---------------------------------------------------------------------------
 // できたページを受け取る
 // ---------------------------------------------------------------------------
 
-const CODE_FENCE = /```(?:tsx|jsx|ts|js|typescript|javascript)?\s*\n([\s\S]*?)```/;
-
-/** モデルがファイルの中身を ```tsx で囲んでいたら、外す。 */
-function stripFence(text: string): string {
-  const fenced = text.match(CODE_FENCE);
-  return (fenced?.[1] ?? text).trim();
-}
-
 async function collectDeliverable(
   client: Anthropic,
   sessionId: string,
   finalMessage: string,
   emit: Emit,
-): Promise<{ code: string; source: HomepageBuildResult['source'] }> {
+): Promise<{ page: AgentPage; problems: string[]; source: HomepageBuildResult['source'] }> {
+  let unreadable = '';
   // 「止まった」の知らせから、書かれたファイルが一覧に出るまで、少し間がある。
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
@@ -532,31 +586,35 @@ async function collectDeliverable(
         scope_id: sessionId,
         betas: [MANAGED_AGENTS_BETA],
       })) {
-        if (!/\.(tsx|jsx|ts|js)$/.test(file.filename)) continue;
+        if (!file.filename.endsWith('.json')) continue;
         const response = await client.beta.files.download(file.id);
         const text = await response.text();
-        if (text.trim()) {
-          emit.log(`deliverable from session output: ${file.filename} (${text.length}b)`);
-          return { code: stripFence(text), source: 'session-output' };
+        const parsed = parseAgentPage(text);
+        if (parsed) {
+          emit.log(`deliverable from session output: ${file.filename} (${text.length}b, ${parsed.page.items.length} items)`);
+          return { ...parsed, source: 'session-output' };
         }
+        unreadable = file.filename;
       }
     } catch (err) {
       emit.log(`files.list attempt ${attempt + 1} failed: ${String(err)}`);
     }
+    if (unreadable) break; // ファイルはあるが読めない。待っても変わらない。
     await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
   }
 
   // 予備の道：モデルは、ファイルを書く代わりに（または書いたうえで）、
-  // 返事の中にコードを書くことがある。全部失敗にするよりはよい。
-  const fenced = finalMessage.match(CODE_FENCE)?.[1];
-  if (fenced?.includes('PersonalizedHomepage')) {
-    emit.log('deliverable recovered from message fence');
-    return { code: fenced.trim(), source: 'message-fence' };
+  // 返事の中に JSON を書くことがある。全部失敗にするよりはよい。
+  const fromMessage = parseAgentPage(finalMessage);
+  if (fromMessage) {
+    emit.log('deliverable recovered from the final message');
+    return { ...fromMessage, source: 'message-fence' };
   }
 
   throw new Error(
-    `Agent produced no homepage. Expected a file at ${OUTPUT_PATH}. ` +
-      `Final message: ${finalMessage.slice(0, 400)}`,
+    unreadable
+      ? `エージェントが書いた ${unreadable} が、紙面の形（JSON）として読めなかった。`
+      : `エージェントが紙面を書かなかった。${OUTPUT_PATH} にあるはずだった。最後の返事：${finalMessage.slice(0, 400)}`,
   );
 }
 

@@ -4,6 +4,7 @@ import {
   FEED_MAX_BYTES,
   MAX_FEED_ITEMS,
   MAX_SUMMARY_CHARS,
+  feedItems,
   feedToHtml,
   fetchFeed,
   parseFeed,
@@ -107,7 +108,7 @@ describe("feedToHtml", () => {
     expect(html.match(/<article>/g)).toHaveLength(4);
     expect(html).toContain('<h2><a href="https://blog.test/posts/map">Map&lt;string, number&gt; の使い方 &amp; その先</a></h2>');
     expect(html).toContain('<time datetime="2026-11-18T00:00:00.000Z">');
-    expect(html).toContain("read directly by the extension from https://blog.test/feed.xml");
+    expect(html).toContain("号外が https://blog.test/feed.xml から直接読んだ");
   });
 
   test("lets no tag from the feed through, in text or in a link", () => {
@@ -145,7 +146,7 @@ describe("fetchFeed", () => {
     expect(result.kind).toBe("feed");
     if (result.kind !== "feed") return;
     expect(result.finalUrl).toBe("https://blog.test/feed.xml");
-    expect(result.items).toBe(4);
+    expect(result.items).toHaveLength(4);
     expect(result.html).toContain("<article>");
     expect(lastInit?.credentials).toBe("omit");
   });
@@ -197,7 +198,47 @@ describe("fetchFeed", () => {
     const result = await fetchFeed("https://many.test/feed", answer(huge, { headers: { "content-type": "application/rss+xml" } }));
     expect(result.kind).toBe("feed");
     if (result.kind !== "feed") return;
-    expect(result.items).toBeGreaterThan(0);
-    expect(result.items).toBeLessThan(20);
+    expect(result.items.length).toBeGreaterThan(0);
+    expect(result.items.length).toBeLessThan(20);
+  });
+});
+
+describe("the pictures a feed carries", () => {
+  // 絵の置き場所は、フィードによって違う。中身は作りもの。
+  const RSS = `<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>t</title>
+<item><title>a</title><link>https://a.test/1</link><enclosure url="https://img.test/1.png" type="image/png" length="1"/></item>
+<item><title>b</title><link>https://a.test/2</link><media:content url="https://img.test/2.jpg" medium="image"/></item>
+<item><title>c</title><link>https://a.test/3</link><enclosure url="http://img.test/3.png" type="image/png"/></item>
+<item><title>d</title><link>https://a.test/4</link><enclosure url="https://a.test/4.mp3" type="audio/mpeg"/></item>
+<item><title>e</title><link>https://a.test/5</link><enclosure url="https://img.test/up/5.png?v=1" length="0" type="false"/></item>
+<item><title>f</title><link>https://a.test/6</link><enclosure url="https://a.test/6" type="false"/></item>
+</channel></rss>`;
+  const ATOM_FEED = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><title>r</title>
+<entry><title>v1</title><link rel="alternate" href="https://code.test/r/1"/><media:thumbnail url="https://avatars.code.test/u/1"/></entry>
+<entry><title>v2</title><link href="https://video.test/w/2"/><media:group><media:thumbnail url="https://video.test/thumb/2.jpg"/></media:group></entry>
+</feed>`;
+
+  test("RSS: an image enclosure or image media:content, https only, and nothing for audio", () => {
+    expect(parseFeed(RSS, "https://a.test/feed")!.items.map((item) => item.image)).toEqual([
+      "https://img.test/1.png",
+      "https://img.test/2.jpg",
+      undefined,
+      undefined,
+      // type が種類の形をしていない（type="false"）ときは、URL の終わりで決める。
+      "https://img.test/up/5.png?v=1",
+      undefined,
+    ]);
+  });
+
+  test("Atom: media:thumbnail, also inside media:group; an avatar is marked as a person", () => {
+    const feed = parseFeed(ATOM_FEED, "https://code.test/r.atom")!;
+    expect(feedItems(feed)).toEqual([
+      { url: "https://code.test/r/1", image: "https://avatars.code.test/u/1", person: true },
+      { url: "https://video.test/w/2", image: "https://video.test/thumb/2.jpg" },
+    ]);
+  });
+
+  test("the pictures are facts for the page, never part of what the agent reads", () => {
+    expect(feedToHtml(parseFeed(RSS, "https://a.test/feed")!, "https://a.test/feed")).not.toContain("img.test");
   });
 });

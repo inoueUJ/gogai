@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { PageModel } from "@gogai/agent-core";
 import {
   AGENT_PORT,
   INITIAL_BUILD_STATE,
@@ -39,9 +40,9 @@ function reduce(state: BuildState, msg: BuildMsg): BuildState {
  * Thin client onto the worker-hosted build. Connects the port, subscribes for a
  * snapshot, and reduces incoming deltas into React state. Every open tab runs
  * one of these, so they all render the same live run. `onDone` receives the
- * new homepage's raw TSX.
+ * new page to draw.
  */
-export function useHomepageBuild(onDone: (code: string) => void) {
+export function useHomepageBuild(onDone: (page: PageModel) => void) {
   const [state, setState] = useState<BuildState>(INITIAL_BUILD_STATE);
   const portRef = useRef<Port | null>(null);
   const onDoneRef = useRef(onDone);
@@ -52,7 +53,7 @@ export function useHomepageBuild(onDone: (code: string) => void) {
 
     const handleMsg = (raw: unknown) => {
       const msg = raw as BuildMsg;
-      if (msg.kind === "done") onDoneRef.current(msg.code);
+      if (msg.kind === "done") onDoneRef.current(msg.page);
       setState((s) => reduce(s, msg));
     };
 

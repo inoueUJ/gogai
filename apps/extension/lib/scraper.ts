@@ -2,7 +2,7 @@ import { isPrivateAddress, type BrowserBridge, type ScrapedPage } from "@gogai/a
 
 import { cleanHtmlForLLM } from "./clean-html";
 import { fetchFeed } from "./feed";
-import { scraperWindowOptions } from "./scraper-window";
+import { itemsFromHtml } from "./page-items";
 
 type ScrapeReport = Awaited<ReturnType<BrowserBridge["getPageHtml"]>>;
 
@@ -48,11 +48,21 @@ browser.webRequest.onResponseStarted.addListener(
 
 /**
  * Scrape in a separate window so tabs don't flash in front of the user. By
- * default it stays behind and unfocused; see lib/scraper-window.ts for why it
- * is given a blank page, and what staying behind costs.
+ * default it stays behind and unfocused.
+ *
+ * 空のページ（about:blank）を渡す。URL を渡さないと、その窓に「新しいタブ」が開き、
+ * focused: false でも前に出てキー入力を奪うことがあった（測って12回に1回。about:blank では0回）。
+ * 裏の窓のタブは、表にしても「隠れている」扱いのまま。だから、隠れていると中身を出さないページは、
+ * 前に出して読む（lib/read-pages.ts）。測った記録は docs/notes/14-pinned-pages.md。
  */
 async function createScraperWindow(inFront: boolean): Promise<number> {
-  const win = await browser.windows.create(scraperWindowOptions(inFront));
+  const win = await browser.windows.create({
+    url: "about:blank",
+    focused: inFront,
+    state: "normal",
+    width: 1200,
+    height: 800,
+  });
   if (win?.id === undefined) throw new Error("Could not open the scraper window");
   return win.id;
 }
@@ -197,12 +207,16 @@ async function scrapeUrl(
     const ip = addressOf(tabId);
 
     if (result) {
+      // リンクは、着いたページの場所を基準に、絶対の URL に直してから渡す。
+      // エージェントはそれを写し、号外は同じ HTML から抜き出した記事と突き合わせる。
+      const html = cleanHtmlForLLM(result.html, result.url || url);
       return {
         url,
         finalUrl: result.url,
         ip,
         title: result.title,
-        html: cleanHtmlForLLM(result.html),
+        html,
+        items: itemsFromHtml(html),
       };
     } else {
       console.error(
@@ -270,7 +284,7 @@ export async function scrapeUrls(
     urls.forEach((url, i) => {
       const page = results[i];
       if (page) pages.push(page);
-      else failed.push({ url, reason: "failed to load or extract within timeout" });
+      else failed.push({ url, reason: "時間内に読み込めなかったか、中身を取り出せなかった" });
     });
   } finally {
     browser.webRequest.onResponseStarted.removeListener(recordAddress);
@@ -297,7 +311,6 @@ export async function readFeeds(urls: string[]): Promise<ScrapeReport & { rest: 
   const pages: ScrapedPage[] = [];
   const failed: ScrapeReport["failed"] = [];
   const rest: string[] = [];
-  if (urls.length === 0) return { pages, failed, rest };
 
   // 着いた URL ごとの、つないだアドレス。転送されたら、最後に着いた先で見る。
   const addresses = new Map<string, string | undefined>();
@@ -332,6 +345,7 @@ export async function readFeeds(urls: string[]): Promise<ScrapeReport & { rest: 
           title: result.title,
           html: result.html,
           kind: "feed",
+          items: result.items,
         });
       }
     }

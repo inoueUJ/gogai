@@ -35,7 +35,7 @@ export function SettingsModal({
 }: {
   initialPrompt: string;
   blockedSites: string[];
-  /** 必ず読むページ。履歴からは出てこない「誰を読むか」を、URL で渡す。ページでも RSS でもよい。 */
+  /** 必ず読むページ。履歴からは出てこない「誰を読むか」を、URL で渡す。ページでもフィードでもよい。 */
   pinnedUrls: string[];
   apiKey: string;
   /** キーは、ほかの設定と別に、その場で入れ替える。キーを変えるだけで作り直し（料金）にならないように。 */
@@ -88,7 +88,7 @@ export function SettingsModal({
         <textarea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="例：「日本語で書いて」「技術ニュースを中心に」「未読の GitHub の PR を一番上に」"
+          placeholder="例：「技術ニュースを中心に」「仕事で使っている道具のリリースを先に」"
           style={{
             width: "100%",
             minHeight: 200,
@@ -104,14 +104,14 @@ export function SettingsModal({
           <textarea
             value={pinnedDraft}
             onChange={(e) => setPinnedDraft(e.target.value)}
-            placeholder={"例：\nhttps://x.com/i/lists/1234567890\nhttps://zenn.dev/topics/claudecode/feed"}
+            placeholder={"例：\nhttps://example.com/feed（ブログやニュースのフィード）\nhttps://example.com/lists/123（SNS のリスト）"}
             aria-describedby="pinned-urls-help pinned-urls-status"
             style={{ width: "100%", boxSizing: "border-box", minHeight: 80, marginTop: 8, padding: 12, fontSize: 14, borderRadius: 4, border: "1px solid #ddd", fontFamily: "inherit" }}
           />
         </label>
         <p id="pinned-urls-help" style={{ color: "#888", fontSize: 12, margin: "6px 0 0" }}>
-          1行に1つ。ページの URL でも、RSS の URL でもよい。最大{MAX_PINNED_URLS}つ。
-          RSS は、窓を開かずに直接読む。ふつうのページ（X のリストなど）は、ログインしないと見えないものも読める。
+          1行に1つ。ページの URL でも、フィード（RSS、Atom）の URL でもよい。最大{MAX_PINNED_URLS}つ。
+          フィードは、窓を開かずに直接読む。ふつうのページ（SNS のリストなど）は、ログインしないと見えないものも読める。
           その代わり、読んでいる間（1ページ15秒ほど）、そのページの窓が前に出て、キー入力もそちらに向く。毎朝の自動作成でも出る。
           ここに書いた分だけ、履歴から選ぶページが減る（合わせて{MAX_PAGES_PER_CALL}つまで）。
         </p>

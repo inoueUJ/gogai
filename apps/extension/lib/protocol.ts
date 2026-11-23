@@ -5,7 +5,7 @@
  * for its state (see build-manager.ts). Tabs are thin, disposable views: they
  * connect on AGENT_PORT, receive a snapshot, then stream deltas.
  */
-import type { RunPhase } from "@gogai/agent-core";
+import type { PageModel, RunPhase } from "@gogai/agent-core";
 
 export const AGENT_PORT = "homepage-agent";
 
@@ -46,7 +46,7 @@ export type BuildMsg =
   | { kind: "phase"; phase: RunPhase; stepIndex: number; detail: string }
   | { kind: "text"; chunk: string } // narration delta
   | { kind: "log"; line: string }
-  | { kind: "done"; code: string } // homepage saved; carries the raw TSX
+  | { kind: "done"; page: PageModel } // homepage saved; carries the page to draw
   | { kind: "error"; message: string };
 
 /**

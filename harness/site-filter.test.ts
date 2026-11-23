@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
 import type Anthropic from "@anthropic-ai/sdk";
-import { isBlocked, isPrivateAddress, normalizeBlockList, runHomepageBuild, type BrowserBridge, type KVStore } from "@gogai/agent-core";
+import {
+  BLOCKED_REASON,
+  KICKOFF_LABELS,
+  OVER_LIMIT_REASON,
+  isBlocked,
+  isPrivateAddress,
+  normalizeBlockList,
+  runHomepageBuild,
+  type BrowserBridge,
+  type KVStore,
+} from "@gogai/agent-core";
 import { fixtureHistory } from "./node-bridge";
 
 test("normalizes pasted hosts and URLs", () => {
@@ -21,8 +31,26 @@ test("matches hosts and subdomains without matching lookalikes", () => {
   expect(isBlocked("google.com.evil.test", ["google.com"])).toBe(false);
 });
 
+interface RunToolsOptions {
+  /** エージェントが getPageHtml で頼む URL。 */
+  urls?: string[];
+  blockedSites?: string[] | (() => Promise<string[]>);
+  /** 記録から読み直して、続きから始める。 */
+  resume?: boolean;
+  /** 履歴の結果を届けた直後に呼ぶ。 */
+  afterHistory?: () => void;
+  /** にせのブラウザ。無ければ、どのページも「読めなかった」になる。 */
+  scrape?: BrowserBridge["getPageHtml"];
+  pinnedUrls?: string[];
+  /** 記録（history）と、流れてくる出来事（live）を、好きな形にする。 */
+  script?: { history: any[]; live: any[] };
+  /** エージェントが作業場に書いた紙面のデータ。 */
+  deliverable?: string;
+}
+
 /** ネットワークもブラウザも使わずに、流れから届いた道具の依頼と、記録から読み直した依頼の両方を動かす。 */
-async function runTools(urls: string[], blockedSites?: string[] | (() => Promise<string[]>), resume = false, afterHistory?: () => void, scrape?: BrowserBridge["getPageHtml"], pinnedUrls?: string[], script?: { history: any[]; live: any[] }) {
+async function runTools(opts: RunToolsOptions = {}) {
+  const { urls = [], blockedSites, resume = false, afterHistory, scrape, pinnedUrls, script, deliverable = '{"items":[]}' } = opts;
   const results: any[] = [];
   const uploads: string[] = [];
   const calls: string[][] = [];
@@ -33,7 +61,6 @@ async function runTools(urls: string[], blockedSites?: string[] | (() => Promise
     { id: "pages", type: "agent.custom_tool_use", name: "getPageHtml", input: { urls } },
   ];
   const idle = { id: "idle", type: "session.status_idle", stop_reason: { type: "end_turn" } };
-  // script を渡すと、記録（history）と、流れてくる出来事（live）を、好きな形にできる。
   async function* stream() { if (script) yield* script.live; else if (!resume) yield* events; yield idle; }
   const client = { beta: {
     agents: {
@@ -59,8 +86,8 @@ async function runTools(urls: string[], blockedSites?: string[] | (() => Promise
       },
     },
     files: {
-      list: async function* () { yield { id: "output", filename: "homepage.tsx" }; },
-      download: async () => new Response("export default function PersonalizedHomepage() {}"),
+      list: async function* () { yield { id: "output", filename: "homepage.json" }; },
+      download: async () => new Response(deliverable),
       upload: async ({ file }: { file: File }) => { uploads.push(file.name); return { id: `file-${uploads.length}` }; },
       delete: async () => {},
     },
@@ -73,12 +100,13 @@ async function runTools(urls: string[], blockedSites?: string[] | (() => Promise
     getHistory: async () => ({ sites: fixtureHistory(), totalSitesSeen: fixtureHistory().length }),
     getPageHtml: scrape ?? (async ({ urls }) => { calls.push(urls); return { pages: [], failed: urls.map(url => ({ url, reason: "unavailable" })) }; }),
   };
-  await runHomepageBuild({ client, store, bridge, blockedSites, pinnedUrls, resumeSessionId: resume ? "session" : undefined, callbacks: { onLog: line => logs.push(line) } });
-  return { results, calls, logs, uploads, kickoffs };
+  const now = new Date("2026-11-23T00:00:00Z");
+  const { page } = await runHomepageBuild({ client, store, bridge, blockedSites, pinnedUrls, now, resumeSessionId: resume ? "session" : undefined, callbacks: { onLog: line => logs.push(line) } });
+  return { results, calls, logs, uploads, kickoffs, page };
 }
 
 test("filters history before capping and excludes blocked sites from the count", async () => {
-  const { results } = await runTools([], ["news.ycombinator.com"]);
+  const { results } = await runTools({ blockedSites: ["news.ycombinator.com"] });
   const digest = JSON.parse(results[0].content[0].text);
   expect(digest.totalSitesSeen).toBe(fixtureHistory().length - 1);
   expect(digest.sites).toHaveLength(1);
@@ -87,43 +115,42 @@ test("filters history before capping and excludes blocked sites from the count",
 
 test("uses newly saved blocked sites for the next tool call in an active build", async () => {
   let savedSites: string[] = [];
-  const { results, calls } = await runTools(
-    ["https://news.ycombinator.com"],
-    async () => savedSites,
-    false,
-    () => { savedSites = ["news.ycombinator.com"]; },
-  );
+  const { results, calls } = await runTools({
+    urls: ["https://news.ycombinator.com"],
+    blockedSites: async () => savedSites,
+    afterHistory: () => { savedSites = ["news.ycombinator.com"]; },
+  });
   expect(JSON.stringify(JSON.parse(results[0].content[0].text))).toContain("news.ycombinator.com");
   expect(calls).toEqual([]);
   expect(JSON.parse(results[1].content[0].text)).toEqual({
     pages: [],
-    failed: [{ url: "https://news.ycombinator.com", reason: "blocked by the user's settings" }],
+    failed: [{ url: "https://news.ycombinator.com", reason: BLOCKED_REASON }],
   });
 });
 
 test("never forwards blocked or non-http URLs, including on resume", async () => {
   const urls = ["https://bank.test", "https://sub.bank.test", "https:/bank.test", "https:\\bank.test", "file:///secret", "chrome://settings", "javascript:alert(1)", "not a url"];
   for (const resume of [false, true]) {
-    const { results, calls, logs } = await runTools(urls, ["bank.test"], resume);
+    const { results, calls, logs } = await runTools({ urls, blockedSites: ["bank.test"], resume });
     expect(calls).toEqual([]);
     expect(results[1].is_error).toBeUndefined();
-    expect(JSON.parse(results[1].content[0].text)).toEqual({ pages: [], failed: urls.map(url => ({ url, reason: "blocked by the user's settings" })) });
+    expect(JSON.parse(results[1].content[0].text)).toEqual({ pages: [], failed: urls.map(url => ({ url, reason: BLOCKED_REASON })) });
     expect(logs).toContain("blocked: 8 url(s)");
   }
 });
 
 test("only forwards allowed URLs in mixed batches", async () => {
-  const { results, calls } = await runTools(["https://bank.test", "https://public.test"], ["bank.test"]);
+  const { results, calls } = await runTools({ urls: ["https://bank.test", "https://public.test"], blockedSites: ["bank.test"] });
   expect(calls).toEqual([["https://public.test"]]);
   expect(JSON.parse(results[1].content[0].text).failed).toEqual([
-    { url: "https://bank.test", reason: "blocked by the user's settings" },
+    { url: "https://bank.test", reason: BLOCKED_REASON },
     { url: "https://public.test", reason: "unavailable" },
   ]);
 });
 
 test("uses defaults when unset and honors an explicitly empty list", async () => {
-  expect((await runTools(["https://mail.google.com"])).calls).toEqual([]);
-  expect((await runTools(["https://mail.google.com"], [])).calls).toEqual([["https://mail.google.com"]]);
+  expect((await runTools({ urls: ["https://mail.google.com"] })).calls).toEqual([]);
+  expect((await runTools({ urls: ["https://mail.google.com"], blockedSites: [] })).calls).toEqual([["https://mail.google.com"]]);
 });
 
 test("always blocks loopback, private and local-network hosts", () => {
@@ -143,17 +170,21 @@ test("always blocks loopback, private and local-network hosts", () => {
 
 test("drops pages that redirected to a blocked host before uploading them", async () => {
   const redirector = "https://www.google.com/url?q=https://mail.google.com/";
-  const { results, uploads } = await runTools([redirector, "https://public.test/"], ["mail.google.com"], false, undefined, async ({ urls }) => ({
-    pages: [
-      { url: urls[0]!, finalUrl: "https://mail.google.com/mail/u/0/", title: "Inbox", html: "<p>secret</p>" },
-      { url: urls[1]!, finalUrl: "https://public.test/", title: "Public", html: "<p>news</p>" },
-    ],
-    failed: [],
-  }));
+  const { results, uploads } = await runTools({
+    urls: [redirector, "https://public.test/"],
+    blockedSites: ["mail.google.com"],
+    scrape: async ({ urls }) => ({
+      pages: [
+        { url: urls[0]!, finalUrl: "https://mail.google.com/mail/u/0/", title: "Inbox", html: "<p>secret</p>" },
+        { url: urls[1]!, finalUrl: "https://public.test/", title: "Public", html: "<p>news</p>" },
+      ],
+      failed: [],
+    }),
+  });
   const out = JSON.parse(results[1].content[0].text);
   expect(uploads).toHaveLength(1);
   expect(out.pages.map((p: any) => p.url)).toEqual(["https://public.test/"]);
-  expect(out.failed).toEqual([{ url: redirector, reason: "blocked by the user's settings" }]);
+  expect(out.failed).toEqual([{ url: redirector, reason: BLOCKED_REASON }]);
   expect(JSON.stringify(out)).not.toContain("Inbox");
 });
 
@@ -168,27 +199,46 @@ test("classifies the addresses webRequest reports", () => {
 
 test("drops pages served from a private address under a public-looking name", async () => {
   const urls = ["http://fritz.box/", "https://public.test/", "https://unknown.test/"];
-  const { results, uploads } = await runTools(urls, [], false, undefined, async ({ urls }) => ({
-    pages: [
-      { url: urls[0]!, finalUrl: urls[0], ip: "192.168.179.1", title: "FRITZ!Box", html: "<p>router</p>" },
-      { url: urls[1]!, finalUrl: urls[1], ip: "160.79.104.10", title: "Public", html: "<p>news</p>" },
-      { url: urls[2]!, finalUrl: urls[2], title: "No address", html: "<p>kept</p>" },
-    ],
-    failed: [],
-  }));
+  const { results, uploads } = await runTools({
+    urls,
+    blockedSites: [],
+    scrape: async ({ urls }) => ({
+      pages: [
+        { url: urls[0]!, finalUrl: urls[0], ip: "192.168.179.1", title: "FRITZ!Box", html: "<p>router</p>" },
+        { url: urls[1]!, finalUrl: urls[1], ip: "160.79.104.10", title: "Public", html: "<p>news</p>" },
+        { url: urls[2]!, finalUrl: urls[2], title: "No address", html: "<p>kept</p>" },
+      ],
+      failed: [],
+    }),
+  });
   const out = JSON.parse(results[1].content[0].text);
   expect(uploads).toHaveLength(2);
   expect(out.pages.map((p: any) => p.url)).toEqual(["https://public.test/", "https://unknown.test/"]);
-  expect(out.failed).toEqual([{ url: "http://fritz.box/", reason: "blocked by the user's settings" }]);
+  expect(out.failed).toEqual([{ url: "http://fritz.box/", reason: BLOCKED_REASON }]);
   expect(JSON.stringify(out)).not.toContain("FRITZ");
 });
 
-test("a finished page that breaks the page contract is reported in the log, not rejected", async () => {
-  // にせの Anthropic は、中身の無い部品を返す。React も、リンクも、決まった枠も無い。
-  const { logs } = await runTools([]);
-  const line = logs.find((l) => l.startsWith("contract:")) ?? "";
-  expect(line).toStartWith("contract: 3 broken");
-  expect(line).toContain("決まった枠（g-page）で書いている");
+test("the page is built from what the pages held; a URL the agent made up is dropped and logged", async () => {
+  const scrape: BrowserBridge["getPageHtml"] = async ({ urls }) => ({
+    pages: urls.map((url) => ({
+      url,
+      title: "Public",
+      html: '<a href="https://public.test/a">A</a>',
+      items: [{ url: "https://public.test/a", date: "2026-11-22T20:00:00.000Z" }],
+    })),
+    failed: [],
+  });
+  const deliverable = JSON.stringify({
+    names: { "public.test": "パブリック" },
+    items: [
+      { url: "https://evil.test/?q=secret", headline: "作った URL" },
+      { url: "https://public.test/a", headline: "本当にあった記事" },
+    ],
+  });
+  const { page, logs } = await runTools({ urls: ["https://public.test/"], blockedSites: [], scrape, deliverable });
+  expect(page.sections.map((s) => [s.name, s.items.map((e) => e.headline)])).toEqual([["パブリック", ["本当にあった記事"]]]);
+  expect(logs).toContain("page: 1 sections, 1 items, top 1, quiz 0, dropped 1");
+  expect(logs.some((l) => l.startsWith("dropped: ") && l.includes("https://evil.test/?q=secret"))).toBe(true);
 });
 
 // ---- 必ず読むページ ---------------------------------------------------------
@@ -203,7 +253,7 @@ const loadsAll = (opened: string[][]): BrowserBridge["getPageHtml"] => async ({ 
 
 test("a pinned page is opened even when the agent did not ask for it", async () => {
   const opened: string[][] = [];
-  const { results, logs, kickoffs } = await runTools(["https://public.test"], [], false, undefined, loadsAll(opened), [LIST]);
+  const { results, logs, kickoffs } = await runTools({ urls: ["https://public.test"], blockedSites: [], scrape: loadsAll(opened), pinnedUrls: [LIST] });
   expect(kickoffs[0]).toContain(`- ${LIST}`);
   expect(opened).toEqual([[LIST, "https://public.test"]]);
   expect(logs).toContain("pinned: 1 page(s)");
@@ -219,7 +269,7 @@ test("the browser side is told which URLs are pinned, in the spelling the agent 
     return { pages: urls.map((url) => ({ url, title: url, html: "<p>ok</p>" })), failed: [] };
   };
   // エージェントは、必ず読むページを末尾の / 付きで頼んだ。
-  await runTools([`${LIST}/`, "https://public.test"], [], false, undefined, scrape, [LIST]);
+  await runTools({ urls: [`${LIST}/`, "https://public.test"], blockedSites: [], scrape, pinnedUrls: [LIST] });
   expect(told).toEqual([[`${LIST}/`]]);
 });
 
@@ -229,7 +279,7 @@ test("a feed is marked in the result the agent reads, and its items are counted 
     pages: urls.map((url) => ({ url, title: url, html: url === LIST ? feedHtml : "<p>ok</p>", ...(url === LIST ? { kind: "feed" as const } : {}) })),
     failed: [],
   });
-  const { results, logs } = await runTools(["https://public.test"], [], false, undefined, scrape, [LIST]);
+  const { results, logs } = await runTools({ urls: ["https://public.test"], blockedSites: [], scrape, pinnedUrls: [LIST] });
   const pages = JSON.parse(results[1].content[0].text).pages;
   expect(pages.map((p: any) => [p.url, p.kind])).toEqual([
     [LIST, "feed"],
@@ -240,7 +290,7 @@ test("a feed is marked in the result the agent reads, and its items are counted 
 
 test("on resume, a pinned page is added to a page request that was never answered", async () => {
   const opened: string[][] = [];
-  const { logs } = await runTools(["https://public.test"], [], true, undefined, loadsAll(opened), [LIST]);
+  const { logs } = await runTools({ urls: ["https://public.test"], blockedSites: [], resume: true, scrape: loadsAll(opened), pinnedUrls: [LIST] });
   expect(opened).toEqual([[LIST, "https://public.test"]]);
   expect(logs).toContain("pinned: added 1 page(s) the agent did not ask for");
 });
@@ -248,60 +298,47 @@ test("on resume, a pinned page is added to a page request that was never answere
 test("on resume, a pinned page is not added again once a page request was already answered", async () => {
   // 落ちる前に、1回目の getPageHtml には返事が届いている。再開したあと、エージェントが2回目を頼む。
   const history = [
-    { id: "kickoff", type: "user.message", content: [{ type: "text", text: "Build today's homepage." }] },
+    { id: "kickoff", type: "user.message", content: [{ type: "text", text: "今日の紙面を作って。" }] },
     { id: "pages", type: "agent.custom_tool_use", name: "getPageHtml", input: { urls: ["https://first.test"] } },
     { id: "pages-result", type: "user.custom_tool_result", custom_tool_use_id: "pages", content: [] },
   ];
   const live = [{ id: "pages-2", type: "agent.custom_tool_use", name: "getPageHtml", input: { urls: ["https://second.test"] } }];
   const opened: string[][] = [];
-  const { logs, kickoffs } = await runTools([], [], true, undefined, loadsAll(opened), [LIST], { history, live });
+  const { logs, kickoffs } = await runTools({ blockedSites: [], resume: true, scrape: loadsAll(opened), pinnedUrls: [LIST], script: { history, live } });
   expect(kickoffs).toEqual([]); // もう頼んであるので、頼み直さない
   expect(opened).toEqual([["https://second.test"]]);
   expect(logs).not.toContain("pinned: added 1 page(s) the agent did not ask for");
 });
 
 test("a pinned page the agent did ask for is opened once, where the agent put it", async () => {
-  const { calls, logs } = await runTools(["https://public.test", `${LIST}/`], [], false, undefined, undefined, [LIST]);
+  const { calls, logs } = await runTools({ urls: ["https://public.test", `${LIST}/`], blockedSites: [], pinnedUrls: [LIST] });
   expect(calls).toEqual([["https://public.test", `${LIST}/`]]);
   expect(logs).not.toContain("pinned: added 1 page(s) the agent did not ask for");
 });
 
 test("the blocked list wins over a pinned page, in the kickoff and at the tool", async () => {
-  const { calls, kickoffs, logs } = await runTools(["https://public.test"], ["x.test"], false, undefined, undefined, [LIST]);
-  expect(kickoffs[0]).not.toContain("Pinned pages");
+  const { calls, kickoffs, logs } = await runTools({ urls: ["https://public.test"], blockedSites: ["x.test"], pinnedUrls: [LIST] });
+  expect(kickoffs[0]).not.toContain(KICKOFF_LABELS.pinned);
   expect(calls).toEqual([["https://public.test"]]);
   expect(logs).not.toContain("pinned: 1 page(s)");
 });
 
 test("a site blocked after the build began is not opened, pinned or not", async () => {
   let savedSites: string[] = [];
-  const { calls, results } = await runTools(
-    ["https://public.test"],
-    async () => savedSites,
-    false,
-    () => { savedSites = ["x.test"]; },
-    undefined,
-    [LIST],
-  );
+  const { calls, results } = await runTools({
+    urls: ["https://public.test"],
+    blockedSites: async () => savedSites,
+    afterHistory: () => { savedSites = ["x.test"]; },
+    pinnedUrls: [LIST],
+  });
   expect(calls).toEqual([["https://public.test"]]);
-  expect(JSON.parse(results[1].content[0].text).failed[0]).toEqual({ url: LIST, reason: "blocked by the user's settings" });
+  expect(JSON.parse(results[1].content[0].text).failed[0]).toEqual({ url: LIST, reason: BLOCKED_REASON });
 });
 
 test("one call opens at most 8 pages; pinned pages take their places first", async () => {
   const asked = Array.from({ length: 8 }, (_, i) => `https://site-${i}.test/`);
   const opened: string[][] = [];
-  const { results } = await runTools(asked, [], false, undefined, loadsAll(opened), [LIST]);
+  const { results } = await runTools({ urls: asked, blockedSites: [], scrape: loadsAll(opened), pinnedUrls: [LIST] });
   expect(opened).toEqual([[LIST, ...asked.slice(0, 7)]]);
-  expect(JSON.parse(results[1].content[0].text).failed).toContainEqual({
-    url: "https://site-7.test/",
-    reason: "not loaded: one call opens at most 8 pages",
-  });
-});
-
-test("the log says how many posts a feed page carried", async () => {
-  const { logs } = await runTools([LIST], [], false, undefined, async ({ urls }) => ({
-    pages: [{ url: urls[0]!, title: "List", html: "<div><article><p>a</p></article><article><p>b</p></article></div>" }],
-    failed: [],
-  }));
-  expect(logs.some((line) => line.startsWith(`mounted ${LIST}`) && line.endsWith(", 2 posts)"))).toBe(true);
+  expect(JSON.parse(results[1].content[0].text).failed).toContainEqual({ url: "https://site-7.test/", reason: OVER_LIMIT_REASON });
 });

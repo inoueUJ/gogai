@@ -1,0 +1,353 @@
+import type { CatalogItem } from './types';
+
+/**
+ * 紙面の形を決める。docs/page-design.md の決まりを、ここでコードにする。
+ *
+ * 役目の分け方：AI が書くのは判断（どの記事か、衝撃度の順、見出し、クイズ）だけ。
+ * URL が本当に読んだページにあるか、日時、絵、どのサイトのセクションか、何件まで、
+ * どれが「今日の3本」か、は号外がここで決める。AI の言うことを、そのまま画面に出さない。
+ *
+ * chrome も node:* も読み込まないので、Chrome の外で試せる（harness/page-model.test.ts）。
+ */
+
+/** 1つのセクションに出す記事の数。 */
+export const MAX_ITEMS_PER_SECTION = 6;
+/** 一番上に出す数。 */
+export const TOP_COUNT = 3;
+/** 「新しい」とみなす長さ。 */
+export const FRESH_HOURS = 24;
+/** 前に載せた記事を、何日分覚えておくか。 */
+export const SHOWN_DAYS_KEPT = 7;
+
+const HOUR_MS = 60 * 60 * 1000;
+/** 時計のずれ。少し先の日時も、新しいとして受け取る。 */
+const CLOCK_SKEW_MS = HOUR_MS;
+
+// ---------------------------------------------------------------------------
+// AI が書くもの
+// ---------------------------------------------------------------------------
+
+/** AI が /mnt/session/outputs/homepage.json に書くもの。指示文の「紙面の形」と同じ。 */
+export interface AgentPage {
+  /** サイト（www. を取ったホスト名）ごとの、短い名前。 */
+  names: Record<string, string>;
+  /** 全部のサイトをまとめて、衝撃度の高い順。 */
+  items: AgentItem[];
+}
+
+export interface AgentItem {
+  url: string;
+  headline: string;
+  /** 人の投稿のときだけ。投稿した人の名前。 */
+  who?: string;
+  /** そのサイトで一番衝撃度が高い記事にだけ。 */
+  quiz?: { question: string; answer: string };
+}
+
+const MAX_HEADLINE = 80;
+const MAX_WHO = 40;
+const MAX_QUIZ = 200;
+const MAX_NAME = 30;
+
+/** 字を整える。空白をまとめ、長すぎれば切る。字でなければ空。 */
+function text(value: unknown, max: number): string {
+  if (typeof value !== 'string') return '';
+  const squashed = value.replace(/\s+/g, ' ').trim();
+  const chars = [...squashed];
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : squashed;
+}
+
+/**
+ * AI が書いた字を、紙面のデータとして読む。
+ * 形が少し崩れていても、読める記事は残す。崩れた記事は捨て、何を捨てたかを返す。
+ * 読めない（JSON でない、items が無い）ときは null。
+ */
+export function parseAgentPage(raw: string): { page: AgentPage; problems: string[] } | null {
+  // 返事の中に ```json で囲んで書くことがある。囲みがあれば、中だけを読む。
+  const fenced = raw.match(/```(?:json)?\s*\n([\s\S]*?)```/)?.[1] ?? raw;
+  let data: unknown;
+  try {
+    data = JSON.parse(fenced.trim());
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== 'object' || !Array.isArray((data as { items?: unknown }).items)) return null;
+
+  const problems: string[] = [];
+  const items: AgentItem[] = [];
+  for (const [i, entry] of ((data as { items: unknown[] }).items).entries()) {
+    const e = (entry ?? {}) as Record<string, unknown>;
+    const url = typeof e.url === 'string' ? e.url.trim() : '';
+    const headline = text(e.headline, MAX_HEADLINE);
+    if (!url || !headline) {
+      problems.push(`${i + 1}件目：url か headline が無い`);
+      continue;
+    }
+    const item: AgentItem = { url, headline };
+    const who = text(e.who, MAX_WHO);
+    if (who) item.who = who;
+    const quiz = (e.quiz ?? {}) as Record<string, unknown>;
+    const question = text(quiz.question, MAX_QUIZ);
+    const answer = text(quiz.answer, MAX_QUIZ);
+    if (question && answer) item.quiz = { question, answer };
+    items.push(item);
+  }
+
+  const names: Record<string, string> = {};
+  const rawNames = (data as { names?: unknown }).names;
+  if (rawNames && typeof rawNames === 'object') {
+    for (const [site, name] of Object.entries(rawNames as Record<string, unknown>)) {
+      const clean = text(name, MAX_NAME);
+      if (clean) names[site.toLowerCase().replace(/^www\./, '')] = clean;
+    }
+  }
+  return { page: { names, items }, problems };
+}
+
+// ---------------------------------------------------------------------------
+// 号外が読んだもの
+// ---------------------------------------------------------------------------
+
+/** 読んだページかフィード1つ。どのサイトのセクションに入るかの元。 */
+export interface PageSource {
+  /** 頼んだ URL。 */
+  url: string;
+  /** www. を取ったホスト名。転送されたら、着いた先。 */
+  site: string;
+  title: string;
+  kind?: 'feed';
+  /** 使う人が「必ず読むページ」に貼ったもの。 */
+  pinned: boolean;
+  /** そのページから、号外が自分で抜き出した記事。 */
+  items: CatalogItem[];
+}
+
+/** www. を取ったホスト名。URL でなければ空。 */
+export function siteOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 同じ記事かを比べるための形。# より後ろと、末尾の / は見ない。http と https 以外は null。
+ * AI が写した URL と、号外が読んだ URL を、この形で突き合わせる。
+ */
+export function urlKey(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const path = u.pathname.replace(/\/+$/, '') || '/';
+    return `${u.protocol}//${u.host.toLowerCase()}${path}${u.search}`;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 画面に出すもの
+// ---------------------------------------------------------------------------
+
+export interface PageEntry {
+  url: string;
+  headline: string;
+  who?: string;
+  /** 記事の絵か、投稿した人の顔（https だけ）。無ければ、画面がサイトのアイコンを出す。 */
+  image?: string;
+  /** image が、投稿した人の顔。丸く出す。 */
+  person?: boolean;
+  site: string;
+  siteName: string;
+  /** 日付が確かめられ、この24時間のもので、前の日までに載せていない。 */
+  fresh: boolean;
+}
+
+export interface PageSection {
+  site: string;
+  name: string;
+  items: PageEntry[];
+}
+
+export interface QuizEntry {
+  url: string;
+  site: string;
+  siteName: string;
+  question: string;
+  answer: string;
+}
+
+/** 保存して、新しいタブが描く紙面。 */
+export interface PageModel {
+  version: 2;
+  builtAt: string;
+  top: PageEntry[];
+  sections: PageSection[];
+  quiz: QuizEntry[];
+}
+
+export interface BuildPageInput {
+  agent: AgentPage;
+  sources: PageSource[];
+  /** 必ず読むページ。貼った順。 */
+  pinned: string[];
+  /** 履歴のサイト。よく見る順。 */
+  historyOrder: string[];
+  /** 前の日までに載せた記事（urlKey の形）。 */
+  previous: Set<string>;
+  now: Date;
+}
+
+/**
+ * AI の判断と、号外が読んだ事実から、紙面を組み立てる。捨てた記事は、理由と一緒に返す。
+ *
+ * - セクションはサイトごと。並びは、貼ったサイト（貼った順）、履歴のサイト（よく見る順）、そのほか（読んだ順）。
+ * - 同じ記事が2つのサイトのページにあれば、両方のセクションに出す。
+ * - セクションの中は、新しい記事が先（AI の順）、そのあとに日付の無い記事と前に載せた記事（AI の順）。6件まで。
+ * - 日付が確かめられて、24時間より古いものは載せない。
+ * - 今日の3本は、新しい記事のうち、AI の順で先の3つ。
+ * - クイズは、各セクションの1位が新しく、AI がクイズを付けていたときだけ。
+ */
+export function buildPageModel(input: BuildPageInput): { page: PageModel; dropped: string[] } {
+  const { agent, sources, now } = input;
+  const dropped: string[] = [];
+
+  // 読んだ記事を、urlKey で引けるようにする。同じ記事がいくつかのページにあれば、全部覚える。
+  const found = new Map<string, Array<{ source: PageSource; item: CatalogItem }>>();
+  for (const source of sources) {
+    for (const item of source.items) {
+      const key = urlKey(item.url);
+      if (!key) continue;
+      const list = found.get(key) ?? [];
+      if (!list.some((hit) => hit.source.site === source.site)) list.push({ source, item });
+      found.set(key, list);
+    }
+  }
+
+  const nameOf = (site: string): string =>
+    agent.names[site] ||
+    sources.find((s) => s.site === site && s.kind === 'feed')?.title ||
+    site;
+
+  const bySite = new Map<string, { fresh: PageEntry[]; rest: PageEntry[] }>();
+  const quizFor = new Map<string, AgentItem['quiz']>();
+  const seen = new Set<string>();
+  const freshInOrder: PageEntry[] = [];
+
+  for (const item of agent.items) {
+    const key = urlKey(item.url);
+    const hits = key ? found.get(key) : undefined;
+    if (!key || !hits) {
+      dropped.push(`読んだページに無い URL：${item.url}`);
+      continue;
+    }
+    if (seen.has(key)) continue; // AI が同じ記事を2回書いた
+    seen.add(key);
+
+    // 日時と絵は、どのページにあったものでもよい。絵のある方を先に使う。
+    const date = hits.map((h) => h.item.date).find(Boolean);
+    const withImage = hits.find((h) => h.item.image?.startsWith('https://'));
+    const time = date ? Date.parse(date) : NaN;
+    if (!Number.isNaN(time) && now.getTime() - time > FRESH_HOURS * HOUR_MS) {
+      dropped.push(`24時間より古い：${item.url}`);
+      continue;
+    }
+    const dated = !Number.isNaN(time) && time <= now.getTime() + CLOCK_SKEW_MS;
+    const fresh = dated && !input.previous.has(key);
+    if (item.quiz) quizFor.set(key, item.quiz);
+
+    let first: PageEntry | undefined;
+    for (const { source } of hits) {
+      const entry: PageEntry = {
+        url: item.url,
+        headline: item.headline,
+        ...(item.who ? { who: item.who } : {}),
+        ...(withImage ? { image: withImage.item.image } : {}),
+        ...(withImage?.item.person ? { person: true } : {}),
+        site: source.site,
+        siteName: nameOf(source.site),
+        fresh,
+      };
+      const bucket = bySite.get(source.site) ?? { fresh: [], rest: [] };
+      (fresh ? bucket.fresh : bucket.rest).push(entry);
+      bySite.set(source.site, bucket);
+      first ??= entry;
+    }
+    if (fresh && first) freshInOrder.push(first);
+  }
+
+  // セクションの並び。
+  const rank = (list: string[]) => new Map(list.map((site, i) => [site, i] as const));
+  const pinnedRank = rank([...new Set(input.pinned.map(siteOf).filter(Boolean))]);
+  const historyRank = rank(input.historyOrder.map((d) => d.toLowerCase().replace(/^www\./, '')));
+  const readRank = rank([...new Set(sources.map((s) => s.site))]);
+  const order = (site: string): [number, number] =>
+    pinnedRank.has(site)
+      ? [0, pinnedRank.get(site)!]
+      : historyRank.has(site)
+        ? [1, historyRank.get(site)!]
+        : [2, readRank.get(site) ?? Number.MAX_SAFE_INTEGER];
+
+  const sections: PageSection[] = [...bySite.entries()]
+    .map(([site, bucket]) => ({
+      site,
+      name: nameOf(site),
+      items: [...bucket.fresh, ...bucket.rest].slice(0, MAX_ITEMS_PER_SECTION),
+    }))
+    .sort((a, b) => {
+      const [ga, ia] = order(a.site);
+      const [gb, ib] = order(b.site);
+      return ga - gb || ia - ib;
+    });
+
+  const shown = new Set(sections.flatMap((s) => s.items.map((e) => urlKey(e.url))));
+  const top = freshInOrder.filter((e) => shown.has(urlKey(e.url))).slice(0, TOP_COUNT);
+
+  const quiz: QuizEntry[] = [];
+  for (const section of sections) {
+    const head = section.items[0];
+    const q = head?.fresh ? quizFor.get(urlKey(head.url)!) : undefined;
+    if (head && q) quiz.push({ url: head.url, site: section.site, siteName: section.name, ...q });
+  }
+
+  return { page: { version: 2, builtAt: now.toISOString(), top, sections, quiz }, dropped };
+}
+
+// ---------------------------------------------------------------------------
+// 前の日までに載せた記事
+// ---------------------------------------------------------------------------
+
+/** 日ごとの、載せた記事（urlKey の形）。 */
+export type ShownHistory = Array<{ day: string; urls: string[] }>;
+
+/** この時計での日付（2026-11-23）。日の境目は、使う人の時計で数える。 */
+export function localDay(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function asHistory(value: unknown): ShownHistory {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (d): d is ShownHistory[number] =>
+      Boolean(d) && typeof d.day === 'string' && Array.isArray(d.urls) && d.urls.every((u: unknown) => typeof u === 'string'),
+  );
+}
+
+/** 前の日までに載せた記事。今日の分は入れない（今日の作り直しで、今日の記事が下がらないように）。 */
+export function previousUrlKeys(history: unknown, now: Date): Set<string> {
+  const today = localDay(now);
+  return new Set(asHistory(history).filter((d) => d.day < today).flatMap((d) => d.urls));
+}
+
+/** 今日載せた記事を足し、古い日を捨てる。 */
+export function rememberShown(history: unknown, page: PageModel, now: Date): ShownHistory {
+  const today = localDay(now);
+  const urls = page.sections.flatMap((s) => s.items.map((e) => urlKey(e.url))).filter((k): k is string => Boolean(k));
+  const kept = asHistory(history).filter((d) => d.day !== today);
+  const todays = asHistory(history).find((d) => d.day === today)?.urls ?? [];
+  return [...kept, { day: today, urls: [...new Set([...todays, ...urls])] }]
+    .sort((a, b) => a.day.localeCompare(b.day))
+    .slice(-SHOWN_DAYS_KEPT);
+}

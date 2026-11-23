@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_BLOCKED_SITES,
+  BLOCKED_REASON,
   HOMEPAGE_SYSTEM_PROMPT,
+  KICKOFF_LABELS,
+  OUTPUT_PATH,
   MAX_PINNED_URLS,
   buildKickoffMessage,
   canonicalUrl,
@@ -75,31 +78,32 @@ describe("buildKickoffMessage", () => {
   const now = new Date("2026-11-16T21:02:11.000Z");
 
   test("gives the clock in UTC, the form posts carry their time in", () => {
-    expect(buildKickoffMessage({ now })).toContain("- Now (UTC): 2026-11-16T21:02:11.000Z");
+    expect(buildKickoffMessage({ now })).toContain(`- ${KICKOFF_LABELS.now}：2026-11-16T21:02:11.000Z`);
   });
 
   test("lists the pinned pages, one per line", () => {
     const message = buildKickoffMessage({ now, pinnedUrls: ["https://x.com/i/lists/123", "https://github.com/notifications"] });
-    expect(message).toContain("Pinned pages");
+    expect(message).toContain(KICKOFF_LABELS.pinned);
     expect(message).toContain("- https://x.com/i/lists/123\n- https://github.com/notifications");
   });
 
   test("says nothing about pinned pages when there are none", () => {
-    expect(buildKickoffMessage({ now })).not.toContain("Pinned pages");
-    expect(buildKickoffMessage({ now, pinnedUrls: [] })).not.toContain("Pinned pages");
+    expect(buildKickoffMessage({ now })).not.toContain(KICKOFF_LABELS.pinned);
+    expect(buildKickoffMessage({ now, pinnedUrls: [] })).not.toContain(KICKOFF_LABELS.pinned);
   });
 
   test("keeps the user's standing instructions after the pinned pages", () => {
     const message = buildKickoffMessage({ now, pinnedUrls: ["https://x.com/i/lists/123"], userSystemPrompt: "技術の話を中心に" });
-    expect(message.indexOf("Pinned pages")).toBeLessThan(message.indexOf("standing instructions"));
+    expect(message.indexOf(KICKOFF_LABELS.pinned)).toBeLessThan(message.indexOf(KICKOFF_LABELS.standing));
     expect(message).toContain("技術の話を中心に");
   });
 });
 
-describe("the prompt and the tools agree about pinned pages and posts", () => {
-  test("the prompt explains what the kickoff message and the cleaner hand it", () => {
-    // 頼み方に出る言葉（Pinned pages、Now (UTC)）と、掃除が残す形（article、time datetime）を、指示文が説明している。
-    for (const phrase of ["pinned pages", "Now (UTC)", "<article>", "<time datetime=", "追っている人から"]) {
+describe("the prompt and the tools agree", () => {
+  test("the prompt names what the kickoff message and the cleaner hand it", () => {
+    // 頼み方の見出し（必ず読むページ、いまの時刻）と、掃除が残す形（article、time datetime）を、指示文が指している。
+    // 言い回しではなく、同じ言葉を使っているかを見る。見出しは KICKOFF_LABELS の1か所で決まる。
+    for (const phrase of [KICKOFF_LABELS.pinned, KICKOFF_LABELS.now, BLOCKED_REASON, OUTPUT_PATH, "<article>", "<time datetime="]) {
       expect(HOMEPAGE_SYSTEM_PROMPT).toContain(phrase);
     }
   });

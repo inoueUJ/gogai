@@ -3,6 +3,9 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { runHomepageBuild, type BrowserBridge, type KVStore } from "@gogai/agent-core";
 import { fixtureHistory } from "./node-bridge";
 
+/** エージェントが書いた紙面のデータ。読んだページにある記事を1つ選んでいる。 */
+const DELIVERABLE = JSON.stringify({ items: [{ url: "https://example.com/a", headline: "読んだページの記事" }] });
+
 /**
  * The session stream can close mid-build, most often while a slow scrape is in
  * flight. That must reconnect and keep going, not read the homepage before the
@@ -49,8 +52,8 @@ test("reconnects when the stream closes before the session finishes", async () =
       },
     },
     files: {
-      list: async function* () { if (written) yield { id: "output", filename: "homepage.tsx" }; },
-      download: async () => new Response("export default function PersonalizedHomepage() {}"),
+      list: async function* () { if (written) yield { id: "output", filename: "homepage.json" }; },
+      download: async () => new Response(DELIVERABLE),
       upload: async () => ({ id: "file-1" }),
       delete: async () => {},
     },
@@ -61,13 +64,13 @@ test("reconnects when the stream closes before the session finishes", async () =
   };
   const bridge: BrowserBridge = {
     getHistory: async () => ({ sites: fixtureHistory(), totalSitesSeen: fixtureHistory().length }),
-    getPageHtml: async ({ urls }) => ({ pages: urls.map((url) => ({ url, title: "t", html: "<p>hi</p>" })), failed: [] }),
+    getPageHtml: async ({ urls }) => ({ pages: urls.map((url) => ({ url, title: "t", html: '<a href="https://example.com/a">a</a>', items: [{ url: "https://example.com/a" }] })), failed: [] }),
   };
 
   const result = await runHomepageBuild({ client, store, bridge });
 
   expect(opened).toBe(2);
-  expect(result.code).toContain("PersonalizedHomepage");
+  expect(result.page.sections.map((s) => s.items.map((e) => e.headline))).toEqual([["読んだページの記事"]]);
   // Kicked off once, and the tool call answered once, across both connections.
   expect(sent.filter((e) => e.type === "user.message")).toHaveLength(1);
   expect(sent.filter((e) => e.type === "user.custom_tool_result")).toHaveLength(1);
@@ -122,8 +125,8 @@ test("resends a tool result whose send failed, without re-running the tool", asy
       },
     },
     files: {
-      list: async function* () { if (log.includes(idle)) yield { id: "output", filename: "homepage.tsx" }; },
-      download: async () => new Response("export default function PersonalizedHomepage() {}"),
+      list: async function* () { if (log.includes(idle)) yield { id: "output", filename: "homepage.json" }; },
+      download: async () => new Response(DELIVERABLE),
       upload: async () => ({ id: "file-1" }),
       delete: async () => {},
     },
@@ -136,13 +139,13 @@ test("resends a tool result whose send failed, without re-running the tool", asy
     getHistory: async () => ({ sites: fixtureHistory(), totalSitesSeen: fixtureHistory().length }),
     getPageHtml: async ({ urls }) => {
       scrapes++;
-      return { pages: urls.map((url) => ({ url, title: "t", html: "<p>hi</p>" })), failed: [] };
+      return { pages: urls.map((url) => ({ url, title: "t", html: '<a href="https://example.com/a">a</a>', items: [{ url: "https://example.com/a" }] })), failed: [] };
     },
   };
 
   const result = await runHomepageBuild({ client, store, bridge });
 
-  expect(result.code).toContain("PersonalizedHomepage");
+  expect(result.page.sections.map((s) => s.items.map((e) => e.headline))).toEqual([["読んだページの記事"]]);
   expect(scrapes).toBe(1);
   const results = delivered.filter((e) => e.type === "user.custom_tool_result");
   expect(results).toHaveLength(1);

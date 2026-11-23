@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import { DEFAULT_BLOCKED_SITES, DEFAULT_MODEL, type HomepageModel } from '@gogai/agent-core';
+import { DEFAULT_BLOCKED_SITES, DEFAULT_MODEL, type HomepageModel, type PageModel } from '@gogai/agent-core';
 
 import { describeBuiltAt } from '@/lib/built-at';
+import { faviconUrl } from '@/lib/favicon';
 import { BUILD_STEPS, type ReplaceKeyRequest, type ReplaceKeyResult } from '@/lib/protocol';
 import { KEYS, extensionStore, loadHomepage, loadSettings, saveSetting } from '@/lib/storage';
-import { toRenderable } from '@/lib/transpile';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
 import { BuildProgress } from './components/BuildProgress';
 import { Header } from './components/Header';
-import { HomepagePreview } from './components/HomepagePreview';
+import { Paper } from './components/Paper';
 import { SettingsModal } from './components/SettingsModal';
 import { useHomepageBuild } from './useHomepageBuild';
 
@@ -23,8 +23,8 @@ function App() {
   const [model, setModel] = useState<HomepageModel>(DEFAULT_MODEL);
   const [autoRebuild, setAutoRebuild] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
-  /** 変換を済ませた、表示できる形のページ。表示用の sandbox に渡す。 */
-  const [renderedCode, setRenderedCode] = useState<string | null>(null);
+  /** いま出している紙面。 */
+  const [page, setPage] = useState<PageModel | null>(null);
   /** いま出しているページを作った時刻。 */
   const [builtAt, setBuiltAt] = useState<string | null>(null);
   /** 途中で止まったままのセッション。「続きを再開」として出す。 */
@@ -35,8 +35,8 @@ function App() {
   const [dismissedError, setDismissedError] = useState<string | null>(null);
 
   // 作る仕事は、裏の service worker がやる。このタブは、様子を聞いて写すだけ。
-  const { state, build, cancel } = useHomepageBuild((code) => {
-    setRenderedCode(toRenderable(code));
+  const { state, build, cancel } = useHomepageBuild((next) => {
+    setPage(next);
     setBuiltAt(new Date().toISOString());
   });
 
@@ -62,8 +62,8 @@ function App() {
         setModel(settings.model);
         setAutoRebuild(settings.autoRebuild);
         setResumable(activeSession ?? null);
-        if (homepage?.code) {
-          setRenderedCode(toRenderable(homepage.code));
+        if (homepage) {
+          setPage(homepage.page);
           setBuiltAt(homepage.timestamp);
         }
       } finally {
@@ -105,7 +105,7 @@ function App() {
       setPinnedUrls(pages);
       setSystemPrompt(prompt);
       setShowSettings(false);
-      setRenderedCode(null);
+      setPage(null);
       build();
     },
     [build],
@@ -124,31 +124,59 @@ function App() {
   if (loading) return <div style={{ padding: 20, textAlign: 'center' }}>読み込み中…</div>;
   if (!apiKey) return <ApiKeySetup onSave={saveKey} />;
 
+  // 設定は、どの画面の帯からも開ける。紙面がまだ無いときも（最初の1枚の前に「必ず読むページ」を入れたい）、
+  // 作っている最中も。初めは紙面がある画面にしか無く、紙面が無いと設定に行けなかった。
+  const header = (
+    <Header>
+      <button className="text-btn" onClick={() => setShowSettings(true)} title="ページを自分好みにする">
+        設定
+      </button>
+    </Header>
+  );
+  const settings = showSettings && (
+    <SettingsModal
+      initialPrompt={systemPrompt}
+      blockedSites={blockedSites}
+      pinnedUrls={pinnedUrls}
+      apiKey={apiKey}
+      onReplaceKey={replaceKey}
+      model={model}
+      onChangeModel={changeModel}
+      autoRebuild={autoRebuild}
+      onToggleAutoRebuild={toggleAutoRebuild}
+      onClose={() => setShowSettings(false)}
+      onSave={savePrompt}
+    />
+  );
+
   // 戻れるページが無いときは、作っている様子がタブ全体を使う。
-  if (state.running && (!renderedCode || viewProgress)) {
+  if (state.running && (!page || viewProgress)) {
     return (
       <div className="shell">
-        <Header />
+        {header}
         <div className="shell-main">
           <BuildProgress
             state={state}
             onCancel={cancel}
-            onBack={renderedCode ? () => setViewProgress(false) : undefined}
+            onBack={page ? () => setViewProgress(false) : undefined}
           />
         </div>
+        {settings}
       </div>
     );
   }
 
-  // まだ1度も作っていない。
-  if (!renderedCode) {
+  // まだ1度も作っていない（か、前の形のページしか無い）。
+  if (!page) {
     return (
       <div className="shell">
-        <Header />
+        {header}
         <div className="shell-main">
           <div className="intro">
             <h1>号外</h1>
-            <p>エージェントが閲覧履歴を読み、よく見ているページを開き、今日そこに載っている内容からページを書く。</p>
+            <p>
+              エージェントが閲覧履歴と「必ず読むページ」を読み、今日の記事を選ぶ。号外が、それをサイトごとの紙面にする。
+            </p>
             {state.error && (
               <div className="notice" role="alert">
                 <span>{state.error}</span>
@@ -166,32 +194,24 @@ function App() {
             </div>
           </div>
         </div>
+        {settings}
       </div>
     );
   }
 
   const showError = state.error && dismissedError !== state.error;
 
-  // 作ったページがある。帯の下に、上から順に並べる。スクロールは、この画面全体の1本だけ。
-  // いまは「いつも見ているサイトから」の段だけ。公式の発表の段は、この上に足す。
+  // 作った紙面がある。帯の下に、作った時刻と「作り直す」、その下に紙面。スクロールは、この画面全体の1本だけ。
   return (
     <div className="shell">
-      <Header>
-        <button className="text-btn" onClick={() => setShowSettings(true)} title="ページを自分好みにする">
-          設定
-        </button>
-      </Header>
+      {header}
 
       <main className="shell-main shell-page">
-        <section className="sec" aria-labelledby="sec-sites">
+        <section className="sec" aria-label="今日の紙面">
           <div className="sec-head">
             <div className="sec-head-row">
               <div className="sec-title">
-                <h2 id="sec-sites">いつも見ているサイトから</h2>
-                <p>
-                  閲覧履歴でよく開くサイトの見出し。
-                  {autoRebuild ? 'AI が毎朝 1 回まとめる。' : 'AI がまとめた（毎朝の自動作成は切ってある）。'}
-                </p>
+                <p>{autoRebuild ? 'AI が毎朝 1 回まとめる。' : 'AI がまとめた（毎朝の自動作成は切ってある）。'}</p>
               </div>
               {/* 作り直すボタンは、それが効く相手（この段）の見出しの横に置く。 */}
               <div className="sec-tools">
@@ -228,25 +248,11 @@ function App() {
             )}
           </div>
 
-          <HomepagePreview code={renderedCode} />
+          <Paper page={page} iconFor={faviconUrl} />
         </section>
       </main>
 
-      {showSettings && (
-        <SettingsModal
-          initialPrompt={systemPrompt}
-          blockedSites={blockedSites}
-          pinnedUrls={pinnedUrls}
-          apiKey={apiKey}
-          onReplaceKey={replaceKey}
-          model={model}
-          onChangeModel={changeModel}
-          autoRebuild={autoRebuild}
-          onToggleAutoRebuild={toggleAutoRebuild}
-          onClose={() => setShowSettings(false)}
-          onSave={savePrompt}
-        />
-      )}
+      {settings}
     </div>
   );
 }

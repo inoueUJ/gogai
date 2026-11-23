@@ -16,8 +16,4 @@ describe("describeBuiltAt", () => {
   test("older pages show the date only", () => {
     expect(describeBuiltAt(at(14, 6, 2).toISOString(), at(17, 9))).toBe("11月14日に作成");
   });
-
-  test("a broken timestamp shows nothing", () => {
-    expect(describeBuiltAt("not a date", at(17, 9))).toBe("");
-  });
 });

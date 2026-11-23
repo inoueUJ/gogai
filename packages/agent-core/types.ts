@@ -5,6 +5,7 @@
  * 拡張機能は chrome.history から、試すための道具はにせのデータから、同じ形のものを渡す。
  * この箱の中では、chrome も browser も node:* も読み込まない。
  */
+import type { PageModel } from './page-model';
 
 /** 1サイト分の履歴を、Claude に送れる大きさまで削ったもの。 */
 export interface SiteDigest {
@@ -61,7 +62,7 @@ export interface PageRef {
   bytes: number;
   /**
    * "feed" なら、RSS や Atom を読んで、記事の一覧に直したもの。
-   * エージェントは、指示文の「Articles from a feed」の決まりで読む。
+   * エージェントは、指示文の「フィードの記事」の決まりで読む。
    */
   kind?: 'feed';
 }
@@ -70,6 +71,21 @@ export interface GetPageHtmlResult {
   pages: PageRef[];
   /** 隠さずに伝える。一部が失敗したことは、モデルに要る情報。 */
   failed: Array<{ url: string; reason: string }>;
+}
+
+/**
+ * 号外が、読んだページやフィードから自分で抜き出した、記事1つ分の事実。AI は書かない。
+ * 紙面に載せるとき、AI が写した URL をこれと突き合わせ、日時と絵をここから埋める（page-model.ts）。
+ */
+export interface CatalogItem {
+  /** 記事の URL。AI に渡した HTML に書いてあるのと同じ、絶対の URL。 */
+  url: string;
+  /** 日時（世界標準時の ISO の形）。フィードの日時か、ページの <time datetime>。無ければ無し。 */
+  date?: string;
+  /** 記事の絵か、投稿した人の顔の URL。https だけ。 */
+  image?: string;
+  /** image が、投稿した人の顔。 */
+  person?: boolean;
 }
 
 /** 取ってきたページ1枚分。 */
@@ -83,6 +99,8 @@ export interface ScrapedPage {
   html: string;
   /** RSS や Atom を、ページとして開かずに、フィードとして読んだもの。 */
   kind?: 'feed';
+  /** html の中の記事（リンク）と、その日時と絵。 */
+  items?: CatalogItem[];
 }
 
 /**
@@ -97,7 +115,7 @@ export interface BrowserBridge {
 
   getPageHtml(args: {
     urls: string[];
-    loadDelayMs?: number;
+    loadDelayMs: number;
     /**
      * urls のうち、使う人が「必ず読むページ」に貼ったもの。urls と同じ書き方で入っている。
      * 動かす側は、読み方を変える印に使う（RSS なら直接読む、そうでなければ見える所で開く、など）。
@@ -127,8 +145,9 @@ export interface RunCallbacks {
 }
 
 export interface HomepageBuildResult {
-  code: string;
+  /** 組み立てた紙面。セクションが1つも無いこともある（載せられる記事が無かった）。 */
+  page: PageModel;
   sessionId: string;
-  /** コードの出どころ。作業場に書かれたファイルか、最後の文章の中のコードか。 */
+  /** AI が書いたデータの出どころ。作業場に書かれたファイルか、最後の文章の中か。 */
   source: 'session-output' | 'message-fence';
 }

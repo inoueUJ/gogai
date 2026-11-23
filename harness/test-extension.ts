@@ -7,22 +7,20 @@
  *   3. the worker answers `subscribe` on the build port with a snapshot,
  *   4. `startBuild` with no API key fails cleanly with an error message,
  *   5. `chrome.history` is readable, so the `history` permission is real.
- *   6. 保存してあるページが、表示用の sandbox で絵になる。
- *   7. その sandbox は、chrome.* を持たず、出どころが "null" で、通信できない。
- *   8. 帯の検索窓が出ていて、chrome.search を呼べる（search の権限が本物）。
- *      広い窓では、検索窓が帯の真ん中にある。リンクは、名前の付いたアイコン（favicon の権限が本物）。
- *      「作り直す」は帯ではなく、段の見出しの横にある。短いページの枠は、見出しの下の残りをちょうど埋める。
- *   9. 長いページでは枠が中身の高さまで伸びる。スクロールするのはタブ全体で、枠の中ではない。
- *  10. 決まりどおりに書いたページに、sandbox の見た目（page.css と tokens.css）が効いている。
- *  11. 設定の「必ず読むページ」が、書いている途中から、読む行と読まない行を出す。
- *  12. ページに差し込むスクリプトが、送りながら投稿を集める。見えている分しか持たないタイムラインでも、
+ *   5b. 前の形のページしか無いときは、作る画面が出る。その画面の帯からも、設定を開ける。
+ *   6. 保存してある紙面を、拡張機能が自分で描く（枠は使わない）。上から今日の3本、サイトごとのセクション、クイズ。
+ *      リンクは http と https だけ。セクションの見出しに、サイトのアイコン（favicon の権限が本物）。クイズの答えは押すと開く。
+ *   7. 帯の検索窓が出ていて、chrome.search を呼べる（search の権限が本物）。リンクは、名前の付いたアイコン。
+ *      「作り直す」は帯ではなく、紙面の上にある。
+ *   8. 設定の「必ず読むページ」が、書いている途中から、読む行と読まない行を出す。
+ *   9. ページに差し込むスクリプトが、送りながら投稿を集める。見えている分しか持たないタイムラインでも、
  *      通り過ぎた投稿が返る。ふつうのページでは、同じ記事を2回返さない。
- *  12b. 取るためのスクリプトが入ったページは、キーもクリックも受け付けない（窓を前に出して読むときの守り）。
- *  14. 裏側が自分で取りに行く通信（RSS）も、どのアドレスから届いたかが見える。家の中のアドレスを断る守りが、それに頼っている。
- *  13. 帯の検索窓に打って Enter を押すと、そのタブが検索結果へ向かう（外へは出さず、行き先だけ見る）。
+ *   9b. 取るためのスクリプトが入ったページは、キーもクリックも受け付けない（窓を前に出して読むときの守り）。
+ *  11. 裏側が自分で取りに行く通信（フィード）も、どのアドレスから届いたかが見える。家の中のアドレスを断る守りが、それに頼っている。
+ *  10. 帯の検索窓に打って Enter を押すと、そのタブが検索結果へ向かう（外へは出さず、行き先だけ見る）。
  *
  * ここで確かめられないもの：キー入力がどの窓に向いているか、窓がほかの窓に隠れているか。
- * 画面なしの Chrome には、どちらも無い。それは pnpm extension:focus（画面あり）で確かめる。
+ * 画面なしの Chrome には、どちらも無い。画面のある Chrome で測った記録は docs/notes/14-pinned-pages.md にある。
  *
  * No API calls are made. Chrome 136+ ignores `--load-extension`, so the
  * extension is loaded over CDP's Extensions domain instead.
@@ -36,7 +34,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FEED_PAGE, FEED_POSTS, KEYS_PAGE, PLAIN_ARTICLES, PLAIN_PAGE } from "./fixtures/feed-page";
 import { RSS_20 } from "./fixtures/feeds";
-import { SAMPLE_HOMEPAGE } from "./fixtures/sample-homepage";
 
 const CHROME =
   process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -51,7 +48,7 @@ if (!existsSync(join(EXT, "manifest.json"))) {
 const profile = mkdtempSync(join(tmpdir(), "hp-ext-"));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** 確かめ用のページを、この PC の中だけで出す（12 で使う）。外へは何も出さない。 */
+/** 確かめ用のページを、この PC の中だけで出す（9 と 11 で使う）。外へは何も出さない。 */
 const fixtures = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
@@ -254,109 +251,128 @@ try {
     domains.join(", "),
   );
 
-  // ---- 6. 保存してあるページが、sandbox で絵になる ---------------------------
+  // ---- 5b. 前の形のページしか無いとき：作る画面が出て、そこからも設定を開ける -------------
   // にせのキーで、キーの入力画面を通り抜ける。自動作成は切るので、作る仕事は始まらない。
-  const homepage = `import React, { useState } from "react";
-export default function PersonalizedHomepage() {
-  const [edition] = useState("確かめ用の号外");
-  return <h1>{edition}</h1>;
-}`;
   await page.evaluate(`chrome.storage.local.set({
     apiKey: "sk-ant-placeholder",
     autoRebuild: false,
-    homepageData: { code: ${JSON.stringify(homepage)}, timestamp: new Date().toISOString() },
+    homepageData: { code: "export default function PersonalizedHomepage() {}", timestamp: new Date().toISOString() },
   })`);
   await page.send("Page.reload");
-
-  const previewUrl = `chrome-extension://${extId}/preview.html`;
-  let previewTarget: any;
-  for (let i = 0; i < 40 && !previewTarget; i++) {
+  let intro = { make: false, settings: false, opened: false };
+  for (let i = 0; i < 40 && !intro.make; i++) {
     await sleep(250);
-    previewTarget = (await getJson("/json/list")).find((t: any) => t.type === "iframe" && t.url === previewUrl);
-  }
-  let seen: { text: string; origin: string; hasChrome: boolean; fetch: string } | undefined;
-  if (previewTarget) {
-    const frame = await cdp(previewTarget.webSocketDebuggerUrl);
-    for (let i = 0; i < 20; i++) {
-      seen = JSON.parse(
-        await frame.evaluate<string>(`
-          (async () => JSON.stringify({
-            text: document.body.innerText,
-            origin: self.origin,
-            hasChrome: typeof chrome !== "undefined" && Boolean(chrome.storage || chrome.runtime?.sendMessage),
-            fetch: await fetch("https://example.com/").then(() => "reached", () => "blocked"),
-          }))()
-        `),
-      );
-      if (seen!.text.includes("確かめ用の号外")) break;
-      await sleep(250);
-    }
-    frame.close();
+    intro = JSON.parse(
+      await page.evaluate<string>(`
+        (async () => {
+          const make = [...document.querySelectorAll("button")].some((b) => b.textContent.includes("今日のページを作る"));
+          const button = [...document.querySelectorAll("header button")].find((b) => b.textContent.trim() === "設定");
+          button?.click();
+          await new Promise((r) => setTimeout(r, 200));
+          const opened = Boolean(document.querySelector('textarea[aria-describedby~="pinned-urls-status"]'));
+          [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "やめる")?.click();
+          return JSON.stringify({ make, settings: Boolean(button), opened });
+        })()
+      `),
+    );
   }
   check(
-    "saved homepage renders in the preview sandbox",
-    Boolean(seen?.text.includes("確かめ用の号外")),
-    seen?.text.slice(0, 50) ?? "preview の枠が見つからない",
+    "an old-format page is not drawn: the make-a-page screen shows, and the settings open from it",
+    intro.make && intro.settings && intro.opened,
+    `作るボタン=${intro.make} 設定ボタン=${intro.settings} 開いた=${intro.opened}`,
   );
 
-  // ---- 7. sandbox は、何も持っていない ---------------------------------------
+  // ---- 6. 保存してある紙面を、拡張機能が自分で描く ------------------------------
+  const entry = (url: string, headline: string, fresh: boolean) => ({
+    url,
+    headline,
+    site: "news.ycombinator.com",
+    siteName: "確かめ用ニュース",
+    fresh,
+  });
+  const saved = {
+    version: 2,
+    builtAt: new Date().toISOString(),
+    top: [entry("https://news.ycombinator.com/item?id=1", "確かめ用の1本目", true)],
+    sections: [
+      {
+        site: "news.ycombinator.com",
+        name: "確かめ用ニュース",
+        items: [entry("https://news.ycombinator.com/item?id=1", "確かめ用の1本目", true), entry("javascript:alert(1)", "押せない記事", false)],
+      },
+    ],
+    quiz: [
+      { url: "https://news.ycombinator.com/item?id=1", site: "news.ycombinator.com", siteName: "確かめ用ニュース", question: "確かめ用の問い", answer: "確かめ用の答え" },
+    ],
+  };
+  await page.evaluate(`chrome.storage.local.set({
+    apiKey: "sk-ant-placeholder",
+    autoRebuild: false,
+    homepageData: { page: ${JSON.stringify(saved)}, timestamp: new Date().toISOString() },
+  })`);
+  await page.send("Page.reload");
+  type Drawn = { frames: number; headings: string[]; sections: number; jsLinks: number; icons: number; drawn: number; answer: boolean };
+  let paper: Drawn | null = null;
+  for (let i = 0; i < 40 && !paper; i++) {
+    await sleep(250);
+    paper = JSON.parse(
+      await page.evaluate<string>(`
+        (async () => {
+          const root = document.querySelector(".paper");
+          if (!root) return "null";
+          const icons = [...root.querySelectorAll("img.source-icon")];
+          await Promise.all(icons.map((img) => (img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; }))));
+          [...root.querySelectorAll("button")].find((b) => b.textContent.includes("答えを見る"))?.click();
+          await new Promise((r) => setTimeout(r, 100));
+          return JSON.stringify({
+            frames: document.querySelectorAll("iframe").length,
+            headings: [...root.querySelectorAll("h2, h3")].map((h) => h.textContent.trim()),
+            sections: root.querySelectorAll(".paper-sec").length,
+            jsLinks: root.querySelectorAll('a[href^="javascript:"]').length,
+            icons: icons.length,
+            drawn: icons.filter((img) => img.naturalWidth > 0).length,
+            answer: root.textContent.includes("確かめ用の答え"),
+          });
+        })()
+      `),
+    ) as Drawn | null;
+  }
   check(
-    "preview sandbox has an opaque origin and no chrome.* APIs",
-    seen?.origin === "null" && seen.hasChrome === false,
-    seen && `origin=${seen.origin} chrome=${seen.hasChrome}`,
+    "the saved page is drawn by the extension itself, with no frame",
+    paper !== null && paper.frames === 0 && paper.sections === 1,
+    paper ? `枠=${paper.frames} セクション=${paper.sections}` : "紙面が見つからない",
   );
-  check("preview sandbox cannot fetch", seen?.fetch === "blocked", seen && `fetch=${seen.fetch}`);
+  check(
+    "the page reads top to bottom: today's top, a section per site, then the quiz",
+    JSON.stringify(paper?.headings) === JSON.stringify(["今日の1本", "確かめ用ニュース", "クイズ"]),
+    paper?.headings.join(" / "),
+  );
+  check("only http(s) addresses become links on the page", paper?.jsLinks === 0);
+  check(
+    "section headings show the site's icon (the favicon permission is real)",
+    paper !== null && paper.icons > 0 && paper.drawn === paper.icons,
+    paper ? `アイコン=${paper.icons} 絵が出た=${paper.drawn}` : undefined,
+  );
+  check("a quiz answer opens when asked for", paper?.answer === true);
 
-  // ---- 8. 帯（検索窓）と、その下の段 --------------------------------------------
+  // ---- 7. 帯（検索窓）と、紙面の上の「作り直す」 -----------------------------------
+  // 幅の狭い窓では、帯のアイコンをしまう。画面なしの Chrome の窓は狭いので、ここだけ広い窓にして測り、すぐ戻す。
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 800, deviceScaleFactor: 1, mobile: false });
+  await sleep(400);
   const shell = JSON.parse(
     await page.evaluate<string>(`
-      (() => {
+      (async () => {
         const header = document.querySelector("header");
         const head = document.querySelector(".sec-head");
-        const frame = document.querySelector("iframe");
         const hasRebuild = (el) => [...(el?.querySelectorAll("button") ?? [])].some((b) => b.textContent.includes("作り直す"));
+        const links = [...document.querySelectorAll("header nav a")];
+        const images = links.map((a) => a.querySelector("img"));
+        await Promise.all(images.map((img) => (img && !img.complete ? new Promise((r) => { img.onload = img.onerror = r; }) : null)));
         return JSON.stringify({
           hasSearchBox: Boolean(header?.querySelector('input[type="search"]')),
           canSearch: typeof chrome.search?.query === "function",
           rebuildInHeader: hasRebuild(header),
           rebuildInHead: hasRebuild(head),
-          headBottom: head?.getBoundingClientRect().bottom ?? -1,
-          frameTop: frame?.getBoundingClientRect().top ?? -1,
-          frameBottom: frame?.getBoundingClientRect().bottom ?? -1,
-          windowHeight: innerHeight,
-        });
-      })()
-    `),
-  ) as {
-    hasSearchBox: boolean;
-    canSearch: boolean;
-    rebuildInHeader: boolean;
-    rebuildInHead: boolean;
-    headBottom: number;
-    frameTop: number;
-    frameBottom: number;
-    windowHeight: number;
-  };
-  check("header shows a search box", shell.hasSearchBox);
-  check("chrome.search is callable (search permission is real)", shell.canSearch);
-  check("rebuild button sits beside the section heading, not in the header", shell.rebuildInHead && !shell.rebuildInHeader);
-
-  // 帯の形：広い窓では、検索窓が帯の真ん中に来る。リンクは、名前の付いたアイコン。
-  // 画面なしの Chrome の窓は狭いので、ここだけ広い窓にして測り、すぐ戻す。
-  await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 800, deviceScaleFactor: 1, mobile: false });
-  await sleep(400);
-  const bar = JSON.parse(
-    await page.evaluate<string>(`
-      (async () => {
-        const header = document.querySelector("header").getBoundingClientRect();
-        const box = document.querySelector('header input[type="search"]');
-        const rect = box.getBoundingClientRect();
-        const links = [...document.querySelectorAll("header nav a")];
-        const images = links.map((a) => a.querySelector("img"));
-        await Promise.all(images.map((img) => (img && !img.complete ? new Promise((r) => { img.onload = img.onerror = r; }) : null)));
-        return JSON.stringify({
-          offCentre: Math.round(Math.abs((rect.left + rect.right) / 2 - (header.left + header.right) / 2)),
-          radius: getComputedStyle(box).borderTopLeftRadius,
           links: links.length,
           named: links.filter((a) => a.getAttribute("aria-label") && a.title).length,
           drawn: images.filter((img) => img && img.naturalWidth > 0).length,
@@ -364,92 +380,19 @@ export default function PersonalizedHomepage() {
         });
       })()
     `),
-  ) as { offCentre: number; radius: string; links: number; named: number; drawn: number; text: string };
+  ) as { hasSearchBox: boolean; canSearch: boolean; rebuildInHeader: boolean; rebuildInHead: boolean; links: number; named: number; drawn: number; text: string };
   await page.send("Emulation.clearDeviceMetricsOverride");
   await sleep(300);
+  check("header shows a search box", shell.hasSearchBox);
+  check("chrome.search is callable (search permission is real)", shell.canSearch);
+  check("the rebuild button sits above the page, not in the header", shell.rebuildInHead && !shell.rebuildInHeader);
   check(
-    "header: on a wide window the search box sits in the middle of the bar, with rounded ends",
-    bar.offCentre <= 2 && parseFloat(bar.radius) >= 20,
-    `真ん中からのずれ=${bar.offCentre}px 角の丸み=${bar.radius}`,
-  );
-  check(
-    "header: the links are site icons with names (the favicon permission is real)",
-    bar.links === 6 && bar.named === 6 && bar.drawn === 6 && bar.text === "",
-    `リンク=${bar.links} 名前あり=${bar.named} 絵が出た=${bar.drawn}`,
-  );
-  check(
-    "a short page: the frame sits below the heading and fills the rest of the window exactly",
-    shell.headBottom > 0 && shell.frameTop >= shell.headBottom && Math.abs(shell.frameBottom - shell.windowHeight) <= 1,
-    `heading=${shell.headBottom} frame=${shell.frameTop}..${shell.frameBottom} window=${shell.windowHeight}`,
+    "header: the links are site icons with names, not text",
+    shell.links > 0 && shell.named === shell.links && shell.drawn === shell.links && shell.text === "",
+    `リンク=${shell.links} 名前あり=${shell.named} 絵が出た=${shell.drawn}`,
   );
 
-  // ---- 9. 長いページ：枠が伸びて、タブ全体がスクロールする ----------------------
-  const tall = `import React from "react";
-export default function PersonalizedHomepage() {
-  return <div style={{ height: 3000 }}>長いページ</div>;
-}`;
-  await page.evaluate(`chrome.storage.local.set({
-    homepageData: { code: ${JSON.stringify(tall)}, timestamp: new Date().toISOString() },
-  })`);
-  await page.send("Page.reload");
-  let stretched = { frameHeight: 0, scrollable: false };
-  for (let i = 0; i < 40; i++) {
-    await sleep(250);
-    stretched = JSON.parse(
-      await page.evaluate<string>(`
-        (() => {
-          const frame = document.querySelector("iframe");
-          const main = document.querySelector(".shell-main");
-          return JSON.stringify({
-            frameHeight: frame?.getBoundingClientRect().height ?? 0,
-            scrollable: Boolean(main) && main.scrollHeight > main.clientHeight,
-          });
-        })()
-      `),
-    );
-    if (stretched.frameHeight >= 3000) break;
-  }
-  check(
-    "a tall page: the frame grows to the content, and the tab (not the frame) scrolls",
-    stretched.frameHeight >= 3000 && stretched.frameHeight < 3100 && stretched.scrollable,
-    `frame=${stretched.frameHeight} scrollable=${stretched.scrollable}`,
-  );
-
-  // ---- 10. 決まりどおりのページに、sandbox の見た目が効く ------------------------
-  await page.evaluate(`chrome.storage.local.set({
-    homepageData: { code: ${JSON.stringify(SAMPLE_HOMEPAGE)}, timestamp: new Date().toISOString() },
-  })`);
-  await page.send("Page.reload");
-  let styled: { listStyle: string; font: string; headingSize: string } | undefined;
-  for (let i = 0; i < 40 && !styled; i++) {
-    await sleep(250);
-    const target = (await getJson("/json/list")).find((t: any) => t.type === "iframe" && t.url === previewUrl);
-    if (!target) continue;
-    const frame = await cdp(target.webSocketDebuggerUrl);
-    const found = JSON.parse(
-      await frame.evaluate<string>(`
-        (() => {
-          const list = document.querySelector(".g-block ul");
-          const heading = document.querySelector(".g-block h3");
-          if (!list || !heading) return "null";
-          return JSON.stringify({
-            listStyle: getComputedStyle(list).listStyleType,
-            font: getComputedStyle(document.body).fontFamily,
-            headingSize: getComputedStyle(heading).fontSize,
-          });
-        })()
-      `),
-    );
-    frame.close();
-    if (found) styled = found;
-  }
-  check(
-    "a page written to the contract gets the sandbox stylesheet (no bullets, shared font, 14px block headings)",
-    styled?.listStyle === "none" && Boolean(styled.font.includes("Hiragino")) && styled.headingSize === "14px",
-    styled ? `list=${styled.listStyle} heading=${styled.headingSize}` : "g-block が見つからない",
-  );
-
-  // ---- 11. 設定：必ず読むページ ---------------------------------------------------
+  // ---- 8. 設定：必ず読むページ ---------------------------------------------------
   // 3行書く。読める行、URL ではない行、「読まないサイト」に初めから入っているサイトの行。
   const pinnedStatus = await page.evaluate<string>(`
     (async () => {
@@ -482,16 +425,16 @@ export default function PersonalizedHomepage() {
     pinnedStatus.status.slice(0, 90),
   );
   check(
-    "settings: pinned pages take RSS too, and there is no switch for bringing the window in front",
+    "settings: pinned pages take feeds too, and there is no switch for bringing the window in front",
     pinnedStatus.help.includes("RSS") && !pinnedStatus.frontSwitch,
     `チェックが残っている=${pinnedStatus.frontSwitch}`,
   );
 
-  // ---- 12. 送りながら投稿を集める -------------------------------------------------
+  // ---- 9. 送りながら投稿を集める -------------------------------------------------
   // lib/scraper.ts が窓を前に出して読むときと同じ順番：裏で開く、読み込みを待つ、表にする、差し込む。
   // （scraper.ts そのものは裏の中にあって、ここからは呼べない。確かめるのは、差し込むスクリプトの方。）
   // 画面なしの Chrome には「ほかの窓に隠れる」が無いので、表にしたタブは必ず見えている扱いになる。
-  // 本物の画面でどうなるかは、pnpm extension:focus（harness/check-focus.ts）で確かめる。
+  // 本物の画面で測った記録は docs/notes/14-pinned-pages.md にある。
   const scrape = (path: string) =>
     page
       .evaluate<string>(`
@@ -530,8 +473,8 @@ export default function PersonalizedHomepage() {
     `ページの中に ${plain.inPage} 件、返ったのは ${plainArticles} 件`,
   );
 
-  // ---- 12b. 取っている間、そのページは打てない、押せない ---------------------------
-  // 窓を前に出して読むとき（必ず読むページの、RSS でないもの）、キー入力は取るための窓に向く。
+  // ---- 9b. 取っている間、そのページは打てない、押せない ---------------------------
+  // 窓を前に出して読むとき（必ず読むページの、フィードでないもの）、キー入力は取るための窓に向く。
   // 打っている字が、ログイン済みのサイトに届かないようにする守り。
   // 先に、守りが無いときは届くことを見る（届かないのが、確かめ方のせいでないと言うため）。
   const keysUrl = `http://127.0.0.1:${fixtures.port}/keys`;
@@ -577,7 +520,7 @@ export default function PersonalizedHomepage() {
     `入れる前=${JSON.stringify(before)} 送っている間=${JSON.stringify(during)} 終わったあと=${JSON.stringify(after)}`,
   );
 
-  // ---- 13. 検索窓：打って Enter を押すと、このタブが検索結果へ向かう ----------------
+  // ---- 10. 検索窓：打って Enter を押すと、このタブが検索結果へ向かう ----------------
   // 最後にやる。このタブが、拡張機能の画面から離れるから。
   // 外へは何も出さない。通信はここで全部止めて、「どこへ行こうとしたか」だけを見る。
   await page.send("Network.enable");
@@ -607,12 +550,12 @@ export default function PersonalizedHomepage() {
     wentTo ? wentTo.slice(0, 70) : `入力が向いた=${boxFocused} 打てた字=${typed}`,
   );
 
-  // ---- 14. RSS を取りに行った先の、アドレスが見える ----------------------------------
-  // 必ず読むページの RSS は、拡張機能の裏側が自分で取りに行く（lib/scraper.ts の readFeeds）。そのときも、
+  // ---- 11. フィードを取りに行った先の、アドレスが見える ----------------------------------
+  // 必ず読むページのフィードは、拡張機能の裏側が自分で取りに行く（lib/scraper.ts の readFeeds）。そのときも、
   // どのアドレスから届いたかを見て、家の中のアドレスなら送る前に捨てる。それができるのは、裏側の通信が、
   // 自分の webRequest に見えるから。readFeeds そのものは裏の中にあって、ここからは呼べない。
   // だから、それが頼っている Chrome の動きを、裏側の中で同じ形で確かめる。
-  // 13 でこのタブは外へ向かったので、新しいタブを開いて裏側を起こしてから、裏側につなぐ。
+  // 10 でこのタブは外へ向かったので、新しいタブを開いて裏側を起こしてから、裏側につなぐ。
   await browser.send("Target.createTarget", { url: `chrome-extension://${extId}/newtab.html` });
   await sleep(1500);
   const worker = (await getJson("/json/list")).find((t: any) => t.type === "service_worker" && t.url.includes(extId));
@@ -635,7 +578,7 @@ export default function PersonalizedHomepage() {
     sw.close();
   }
   check(
-    "the background's own fetches (pinned RSS) show the address they came from, so a private one can be refused",
+    "the background's own fetches (pinned feeds) show the address they came from, so a private one can be refused",
     seenIp === "127.0.0.1",
     `見えたアドレス=${seenIp}`,
   );

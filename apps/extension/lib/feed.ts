@@ -11,7 +11,10 @@
  * htmlparser2 にも RSS を読む関数（parseFeed）がある。使わないのは、Atom で、記事のリンクではなく
  * フィード自身のリンク（rel="self"）を拾うことがあり、日時も「出した日」ではなく「直した日」を取るから。
  */
+import type { CatalogItem } from '@gogai/agent-core';
 import { DomUtils, parseDocument } from 'htmlparser2';
+
+import { looksLikePerson } from './page-items';
 
 type Element = ReturnType<typeof DomUtils.getElementsByTagName>[number];
 
@@ -24,6 +27,8 @@ export interface FeedItem {
   author?: string;
   /** 本文の始めの方を、字だけにしたもの。 */
   summary?: string;
+  /** 記事の絵（https だけ）。紙面で記事の横に小さく出す。AI には渡さない。 */
+  image?: string;
 }
 
 export interface Feed {
@@ -115,6 +120,49 @@ function rssLink(item: Element): string | undefined {
   return item.attribs['rdf:about'];
 }
 
+/**
+ * 記事の絵。フィードによって置き場所が違う。
+ * - RSS：<enclosure url type="image/…">、<media:thumbnail url>、<media:content url medium="image">
+ * - Atom：<link rel="enclosure" type="image/…" href>、<media:thumbnail url>
+ * - 動画のフィード：<media:group> の中の <media:thumbnail>
+ * https の絵だけ使う。
+ */
+function itemImage(entry: Element, base: string): string | undefined {
+  /**
+   * 絵かどうか。type が image/… か、medium が image なら絵。type が絵でない種類（audio/mpeg など）なら絵ではない。
+   * type が書いていないか、種類の形をしていないとき（実際に type="false" と書くフィードがある）は、
+   * URL の終わり（.png、.jpg など）で決める。
+   */
+  const isImage = (el: Element, attr: 'url' | 'href') => {
+    const type = (el.attribs.type ?? '').toLowerCase();
+    if (el.attribs.medium === 'image' || type.startsWith('image/')) return true;
+    if (/^[a-z]+\/[\w.+-]+$/.test(type) || el.attribs.medium) return false;
+    try {
+      return /\.(png|jpe?g|gif|webp|avif)$/i.test(new URL(el.attribs[attr] ?? '', base).pathname);
+    } catch {
+      return false;
+    }
+  };
+  const candidates = [
+    ...DomUtils.getElementsByTagName('enclosure', entry.children, false)
+      .filter((el) => isImage(el, 'url'))
+      .map((el) => el.attribs.url),
+    ...DomUtils.getElementsByTagName('link', entry.children, false)
+      .filter((el) => el.attribs.rel === 'enclosure' && isImage(el, 'href'))
+      .map((el) => el.attribs.href),
+    child(entry, 'media:thumbnail')?.attribs.url,
+    ...DomUtils.getElementsByTagName('media:content', entry.children, false)
+      .filter((el) => isImage(el, 'url'))
+      .map((el) => el.attribs.url),
+    child(child(entry, 'media:group'), 'media:thumbnail')?.attribs.url,
+  ];
+  for (const candidate of candidates) {
+    const url = absolute(candidate, base);
+    if (url?.startsWith('https://')) return url;
+  }
+  return undefined;
+}
+
 /** 日時を、世界標準時の ISO の形に揃える。読めなければ、無し。 */
 function isoDate(s: string): string | undefined {
   if (!s) return undefined;
@@ -170,12 +218,14 @@ export function parseFeed(xml: string, feedUrl: string): Feed | null {
     const author = atom
       ? raw(child(entry, 'author'), 'name') || feedAuthor
       : plainText(raw(entry, 'dc:creator') || raw(entry, 'author'));
+    const image = itemImage(entry, feedUrl);
     items.push({
       title,
       link,
       ...(date ? { date } : {}),
       ...(author ? { author } : {}),
       ...(summary ? { summary: clip(summary, MAX_SUMMARY_CHARS) } : {}),
+      ...(image ? { image } : {}),
     });
   }
 
@@ -204,23 +254,32 @@ const esc = (s: string) =>
 export function feedToHtml(feed: Feed, feedUrl: string): string {
   const lines = [
     `<h1>${esc(feed.title)}</h1>`,
-    `<p>A feed (RSS or Atom), read directly by the extension from ${esc(feedUrl)}. One article per item, newest first.</p>`,
+    `<p>フィード（RSS か Atom）。号外が ${esc(feedUrl)} から直接読んだ。記事1つが article 1つで、新しい順。</p>`,
   ];
-  if (feed.site) lines.push(`<p>Site: <a href="${esc(feed.site)}">${esc(feed.site)}</a></p>`);
-  if (feed.items.length === 0) lines.push('<p>The feed has no items.</p>');
+  if (feed.site) lines.push(`<p>サイト：<a href="${esc(feed.site)}">${esc(feed.site)}</a></p>`);
+  if (feed.items.length === 0) lines.push('<p>記事が1つも無い。</p>');
   for (const item of feed.items) {
     lines.push('<article>', `<h2><a href="${esc(item.link)}">${esc(item.title)}</a></h2>`);
     if (item.date) lines.push(`<time datetime="${esc(item.date)}">${esc(item.date)}</time>`);
-    if (item.author) lines.push(`<p>By ${esc(item.author)}</p>`);
+    if (item.author) lines.push(`<p>書いた人：${esc(item.author)}</p>`);
     if (item.summary) lines.push(`<p>${esc(item.summary)}</p>`);
     lines.push('</article>');
   }
   return lines.join('\n');
 }
 
+/** 紙面を組み立てるときの、記事の事実（URL、日時、絵）。 */
+export function feedItems(feed: Feed): CatalogItem[] {
+  return feed.items.map((item) => ({
+    url: item.link,
+    ...(item.date ? { date: item.date } : {}),
+    ...(item.image ? { image: item.image, ...(looksLikePerson(item.image) ? { person: true } : {}) } : {}),
+  }));
+}
+
 export type FeedFetch =
-  /** RSS か Atom だった。直した HTML を返す。 */
-  | { kind: 'feed'; finalUrl: string; title: string; html: string; items: number }
+  /** RSS か Atom だった。直した HTML と、記事の事実を返す。 */
+  | { kind: 'feed'; finalUrl: string; title: string; html: string; items: CatalogItem[] }
   /** RSS ではなかった（か、分からなかった）。ブラウザで、ページとして開く。 */
   | { kind: 'page' }
   /** 自分で RSS だと名乗ったのに、読めなかった。ブラウザでは開かない。 */
@@ -230,8 +289,7 @@ type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 /** 大きさの上限まで読む。上限を超えたら、そこで切る。 */
 async function readCapped(res: Response, cap: number): Promise<Uint8Array> {
-  if (!res.body) return new Uint8Array(await res.arrayBuffer()).subarray(0, cap);
-  const reader = res.body.getReader();
+  const reader = res.body!.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
@@ -273,7 +331,7 @@ function decode(bytes: Uint8Array, contentType: string): string {
  * URL を1回取って、RSS か Atom なら読む。違えば { kind: 'page' } を返し、ブラウザに任せる。
  *
  * クッキーは送らない（credentials: 'omit'）。RSS は、ふつうログインしなくても読める。
- * ログインしないと見えないページ（X のリストなど）は、ここでは RSS ではないと分かるだけで、
+ * ログインしないと見えないページ（SNS のリストなど）は、ここでは RSS ではないと分かるだけで、
  * 中身はブラウザが、ログインした状態で開いて読む。
  */
 export async function fetchFeed(url: string, fetchFn: Fetch = (u, init) => fetch(u, init)): Promise<FeedFetch> {
@@ -312,5 +370,5 @@ export async function fetchFeed(url: string, fetchFn: Fetch = (u, init) => fetch
   if (!feed) {
     return saysFeed ? { kind: 'failed', reason: 'feed: not a readable RSS or Atom document' } : { kind: 'page' };
   }
-  return { kind: 'feed', finalUrl, title: feed.title, html: feedToHtml(feed, finalUrl), items: feed.items.length };
+  return { kind: 'feed', finalUrl, title: feed.title, html: feedToHtml(feed, finalUrl), items: feedItems(feed) };
 }

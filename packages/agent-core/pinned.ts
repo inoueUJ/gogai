@@ -3,8 +3,8 @@ import { isAllowedUrl, isBlocked } from './site-filter';
 /**
  * 「必ず読むページ」。設定に、1行に1つ URL を書く。
  *
- * 誰を読むかは、履歴からは出てこない。履歴のまとめはサイト単位で、x.com は1つにしか見えない。
- * だから、読みたいページ（X のリスト、GitHub の通知など）は、人が URL で渡す。
+ * 誰を読むかは、履歴からは出てこない。履歴のまとめはサイト単位で、SNS は1つのサイトにしか見えない。
+ * だから、読みたいページ（SNS のリスト、ブログのフィード、通知のページなど）は、人が URL で渡す。
  *
  * ここは、書かれた行を読むだけ。chrome も node:* も読み込まないので、Chrome の外で試せる。
  */
@@ -43,7 +43,7 @@ export function parsePinnedUrls(lines: string[], blockedSites: string[]): Pinned
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
 
-    // https:// を書き忘れた行（x.com/i/lists/1）は、付けて読む。
+    // https:// を書き忘れた行（example.com/lists/1）は、付けて読む。
     const candidate = /^[a-z][a-z0-9+.-]*:/i.test(line) ? line : `https://${line}`;
     let href: string;
     try {

@@ -4,7 +4,7 @@
  * 拡張機能が動かすのと同じ orchestrator を、にせの履歴と、ターミナルからの取得で動かす。
  * 確かめること：エージェントと環境の使い回し、セッションの始めから終わりまで、
  * 道具のやりとり、ページを作業場に置くこと、作業場での grep と read、
- * 書かれたページ、後片付け。
+ * 書かれた紙面のデータ、号外による組み立て、後片付け。
  *
  * 動かし方：pnpm agent:run
  */
@@ -12,7 +12,7 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-import { checkPageContract, runHomepageBuild } from '@gogai/agent-core';
+import { runHomepageBuild } from '@gogai/agent-core';
 
 import { FileKVStore, OUT_DIR, OUT_PATH, STATE_PATH, nodeBridge } from './node-bridge';
 
@@ -52,19 +52,31 @@ async function main() {
 
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
 
-  writeFileSync(OUT_PATH, result.code);
+  writeFileSync(OUT_PATH, JSON.stringify(result.page, null, 2));
 
+  const { page } = result;
+  const items = page.sections.flatMap((s) => s.items);
   console.log('\n\n========== RESULT ==========');
   console.log(`session      : ${result.sessionId}`);
   console.log(`source       : ${result.source}`);
-  console.log(`code length  : ${result.code.length} bytes`);
+  console.log(`sections     : ${page.sections.map((s) => `${s.name}（${s.items.length}）`).join('、')}`);
+  console.log(`today's top  : ${page.top.map((e) => e.headline).join(' / ')}`);
+  console.log(`quiz         : ${page.quiz.length}`);
   console.log(`elapsed      : ${elapsed}s`);
   console.log(`written to   : ${OUT_PATH}`);
 
-  // 形の確かめ。prompt.ts に書いた「出来上がりの決まり」を守っているか。
-  const checks = checkPageContract(result.code);
+  // 形の確かめ。紙面の決まり（docs/page-design.md）を守っているか。
+  const checks = [
+    { label: '載せる記事がある', pass: items.length > 0 },
+    { label: 'リンクは全部 http か https', pass: items.every((e) => /^https?:\/\//.test(e.url)) },
+    { label: '絵は全部 https', pass: items.every((e) => !e.image || e.image.startsWith('https://')) },
+    { label: '1つのセクションに6件まで', pass: page.sections.every((s) => s.items.length <= 6) },
+    { label: '今日の3本は3つまでで、どれも新しい', pass: page.top.length <= 3 && page.top.every((e) => e.fresh) },
+    { label: 'クイズは、新しい1位の記事だけ', pass: page.quiz.every((q) => page.sections.some((s) => s.items[0]?.url === q.url && s.items[0].fresh)) },
+    { label: '見出しは日本語', pass: items.every((e) => /[\u3040-\u30ff\u4e00-\u9fff]/.test(e.headline)) },
+  ];
 
-  console.log('\n========== CONTRACT ==========');
+  console.log('\n========== CHECKS ==========');
   let ok = true;
   for (const { label, pass } of checks) {
     console.log(`${pass ? '✅' : '❌'} ${label}`);

@@ -28,6 +28,10 @@ export const STORAGE_KEYS = {
   environmentId: "environmentId",
   activeSessionId: "activeSessionId",
   uploadedFileIds: "uploadedFileIds",
+  /** 作っている最中に読んだページと、そこから抜き出した記事。裏が止まって再開しても、紙面を組み立てられるように。 */
+  buildMemo: "buildMemo",
+  /** 前の日までに載せた記事。毎日同じ記事が上に来ないように（page-model.ts）。 */
+  shownHistory: "shownHistory",
 } as const;
 
 const ENVIRONMENT_NAME = "gogai-builder-env";
@@ -81,7 +85,7 @@ function agentDefinition(model: HomepageModel) {
   return {
     name: AGENT_NAME,
     model,
-    description: "Builds a personalized homepage from the user's browsing history.",
+    description: "使う人の閲覧履歴から、その人向けの紙面を作る。",
     system: HOMEPAGE_SYSTEM_PROMPT,
     tools: [
       {
@@ -101,20 +105,18 @@ function agentDefinition(model: HomepageModel) {
         type: "custom",
         name: "getHistory",
         description:
-          "Returns a ranked digest of the user's most-visited domains over a recent " +
-          "window: visit counts, unique page counts, last-visit timestamps, relevance " +
-          "scores, and a few sample page titles per domain. Call this first, once.",
+          "使う人が最近よく見ているサイトの一覧を、点数の高い順に返す。サイトごとに、見た回数、" +
+          "見たページの数、最後に見た日時、点数、ページの題の例が少し入る。最初に1回だけ呼ぶ。",
         input_schema: GET_HISTORY_SCHEMA,
       },
       {
         type: "custom",
         name: "getPageHtml",
         description:
-          "Loads URLs in the user's real, logged-in browser, sanitizes the HTML, and " +
-          "mounts each page into your sandbox. Returns a mountPath and byte count per " +
-          "page plus a list of failures. Use grep/read on the returned mountPath. " +
-          "Prefer this over any web fetch: it sees authenticated, JavaScript-rendered " +
-          "pages that an anonymous fetch cannot.",
+          "URL を、使う人の本物の（ログインした）ブラウザで開き、HTML を掃除して、作業場に置く。" +
+          "ページごとに mountPath と大きさを、読めなかったページは理由と一緒に返す。" +
+          "返ってきた mountPath を grep と read で読む。ほかの取り方より、こちらを使う。" +
+          "ログインしないと見えないページも、JavaScript で作られるページも見える。",
         input_schema: GET_PAGE_HTML_SCHEMA,
       },
     ],

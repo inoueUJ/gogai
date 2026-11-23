@@ -41,4 +41,9 @@ describe("cleanHtmlForLLM", () => {
   test("an empty post leaves nothing behind", () => {
     expect(cleanHtmlForLLM("<article><div></div></article><p>残る</p>")).toBe("<p>残る</p>");
   });
+
+  test("given the page's address, links and pictures become absolute URLs the agent can copy as they are", () => {
+    const html = cleanHtmlForLLM('<a href="/p/1">a</a><img src="//img.test/x.png" /><a>字だけ</a>', "https://site.test/list");
+    expect(html).toBe('<a href="https://site.test/p/1">a</a><img src="https://img.test/x.png" /><a>字だけ</a>');
+  });
 });

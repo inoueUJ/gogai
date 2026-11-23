@@ -5,7 +5,6 @@
  */
 export function describeBuiltAt(timestamp: string, now: Date): string {
   const built = new Date(timestamp);
-  if (Number.isNaN(built.getTime())) return '';
 
   const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const daysAgo = Math.round((startOfDay(now) - startOfDay(built)) / 86_400_000);

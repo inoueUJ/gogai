@@ -113,7 +113,7 @@ async function resume() {
   console.log("\n========== RESUME RESULT ==========");
   console.log(`✅ session reattached and completed: ${result.sessionId}`);
   console.log(`${reAnswered ? "✅" : "❌"} orphaned tool call was re-answered`);
-  console.log(`✅ deliverable recovered (${result.code.length}b, via ${result.source})`);
+  console.log(`✅ page recovered (${result.page.sections.length} sections, via ${result.source})`);
 
   const sameSession = result.sessionId === sessionId;
   console.log(`${sameSession ? "✅" : "❌"} resumed the same session (no restart)`);

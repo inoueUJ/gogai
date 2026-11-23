@@ -214,13 +214,16 @@ export class BuildManager {
         },
       });
 
-      // 保存するのは、エージェントが書いたままのコード。表示するときに、タブが変換する。
-      await saveHomepage(result.code);
+      // 載せられる記事が1つも無ければ、失敗にする。前の紙面を、空の紙面で上書きしない。
+      if (result.page.sections.length === 0) {
+        throw new Error('載せられる記事が1つも無かった。記録の「dropped」の行に、捨てた理由がある。');
+      }
+      await saveHomepage(result.page);
 
       this.state = { ...this.state, running: false, phase: 'done' };
-      this.broadcast({ kind: 'done', code: result.code });
+      this.broadcast({ kind: 'done', page: result.page });
       await this.mirror(true);
-      console.log('[BuildManager] できた', { bytes: result.code.length, source: result.source });
+      console.log('[BuildManager] できた', { sections: result.page.sections.length, source: result.source });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.state = { ...this.state, running: false, phase: 'error', error: message };
