@@ -160,6 +160,36 @@ describe("buildPageModel", () => {
   });
 });
 
+describe("articles on one page, told apart by #", () => {
+  // 更新履歴のように、全部の版が1つのページにあり、#v3 のような印で分かれる。
+  const log = source("https://log.test/feed.xml", "log.test", [
+    { url: "https://log.test/changes#v3", date: hoursAgo(2) },
+    { url: "https://log.test/changes#v2", date: hoursAgo(26) },
+    { url: "https://log.test/changes#v1", date: hoursAgo(80) },
+  ], { pinned: true, kind: "feed" });
+  const buildLog = (items: AgentPage["items"], previous = new Map<string, number>()) =>
+    buildPageModel({ agent: { names: {}, items }, sources: [log], pinned: [log.url], historyOrder: [], previous, now });
+
+  test("a new version is a new article, even after an older version was shown", () => {
+    const { page, dropped } = buildLog(
+      [{ url: "https://log.test/changes#v3", headline: "版3" }],
+      shownBefore("https://log.test/changes#v2", FRESH_DAYS),
+    );
+    expect(page.top.map((e) => e.headline)).toEqual(["版3"]);
+    expect(dropped).toEqual([]);
+  });
+
+  test("versions can show together, each with its own date", () => {
+    const { page, dropped } = buildLog([
+      { url: "https://log.test/changes#v3", headline: "版3" },
+      { url: "https://log.test/changes#v2", headline: "版2" },
+      { url: "https://log.test/changes#v1", headline: "版1" },
+    ]);
+    expect(page.sections[0]!.items.map((e) => e.headline)).toEqual(["版3", "版2"]);
+    expect(dropped).toEqual([`${FRESH_DAYS}日より古い：https://log.test/changes#v1`]);
+  });
+});
+
 describe("the articles shown on earlier days", () => {
   const { page } = build();
   const yesterday = new Date(2026, 10, 22, 7, 0);

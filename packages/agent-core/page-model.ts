@@ -145,15 +145,20 @@ export function isTooOld(date: string | undefined, now: Date): boolean {
 }
 
 /**
- * 同じ記事かを比べるための形。# より後ろと、末尾の / は見ない。http と https 以外は null。
+ * 同じ記事かを比べるための形。末尾の / は見ない。http と https 以外は null。
  * AI が写した URL と、号外が読んだ URL を、この形で突き合わせる。
+ *
+ * # より後ろも比べる。更新履歴のように、1つのページの中で `#2-1-330` のような印で記事が分かれるサイトがある。
+ * 見ないと、毎日の新しい版を「前に載せた同じ記事」とみなし、初めて載せた日から FRESH_DAYS 日で消してしまう。
+ * AI は URL を1文字も変えずに写す（指示文）ので、# まで比べても、突き合わせは外れない。
+ * 開くページを決める所（pinned.ts の canonicalUrl）は、# を見ない。#a も #b も、開けば同じページだから。
  */
 export function urlKey(url: string): string | null {
   try {
     const u = new URL(url);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     const path = u.pathname.replace(/\/+$/, '') || '/';
-    return `${u.protocol}//${u.host.toLowerCase()}${path}${u.search}`;
+    return `${u.protocol}//${u.host.toLowerCase()}${path}${u.search}${u.hash}`;
   } catch {
     return null;
   }
