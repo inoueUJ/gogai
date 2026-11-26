@@ -3,6 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import {
   BLOCKED_REASON,
   KICKOFF_LABELS,
+  MAX_PAGES_PER_CALL,
   OVER_LIMIT_REASON,
   isBlocked,
   isPrivateAddress,
@@ -42,6 +43,10 @@ interface RunToolsOptions {
   /** にせのブラウザ。無ければ、どのページも「読めなかった」になる。 */
   scrape?: BrowserBridge["getPageHtml"];
   pinnedUrls?: string[];
+  /** にせのフィードの読み手。無ければ、どの必ず読むページもフィードではない。 */
+  feeds?: BrowserBridge["readFeeds"];
+  /** 保存場所に、前の回の作業メモ（buildMemo）が残っている。再開を試すため。 */
+  memo?: unknown;
   /** 記録（history）と、流れてくる出来事（live）を、好きな形にする。 */
   script?: { history: any[]; live: any[] };
   /** エージェントが作業場に書いた紙面のデータ。 */
@@ -50,12 +55,16 @@ interface RunToolsOptions {
 
 /** ネットワークもブラウザも使わずに、流れから届いた道具の依頼と、記録から読み直した依頼の両方を動かす。 */
 async function runTools(opts: RunToolsOptions = {}) {
-  const { urls = [], blockedSites, resume = false, afterHistory, scrape, pinnedUrls, script, deliverable = '{"items":[]}' } = opts;
+  const { urls = [], blockedSites, resume = false, afterHistory, scrape, pinnedUrls, feeds, memo, script, deliverable = '{"items":[]}' } = opts;
   const results: any[] = [];
   const uploads: string[] = [];
   const calls: string[][] = [];
   const logs: string[] = [];
   const kickoffs: string[] = [];
+  /** ファイルを送った（upload）と、最初の頼みごとを送った（kickoff）の順。 */
+  const timeline: string[] = [];
+  /** フィードとして読んでみた URL。呼ばれた回ごと。 */
+  const feedReads: string[][] = [];
   const events = [
     { id: "history", type: "agent.custom_tool_use", name: "getHistory", input: { maxResults: 1 } },
     { id: "pages", type: "agent.custom_tool_use", name: "getPageHtml", input: { urls } },
@@ -78,7 +87,7 @@ async function runTools(opts: RunToolsOptions = {}) {
         stream: async () => stream(),
         list: async function* () { if (script) yield* script.history; else if (resume) yield* events; },
         send: async (_id: string, body: any) => {
-          for (const e of body.events) if (e.type === "user.message") kickoffs.push(e.content[0].text);
+          for (const e of body.events) if (e.type === "user.message") { kickoffs.push(e.content[0].text); timeline.push("kickoff"); }
           const toolResults = body.events.filter((e: any) => e.type === "user.custom_tool_result");
           results.push(...toolResults);
           if (toolResults.some((e: any) => e.custom_tool_use_id === "history")) afterHistory?.();
@@ -88,21 +97,25 @@ async function runTools(opts: RunToolsOptions = {}) {
     files: {
       list: async function* () { yield { id: "output", filename: "homepage.json" }; },
       download: async () => new Response(deliverable),
-      upload: async ({ file }: { file: File }) => { uploads.push(file.name); return { id: `file-${uploads.length}` }; },
+      upload: async ({ file }: { file: File }) => { uploads.push(file.name); timeline.push(`upload ${file.name}`); return { id: `file-${uploads.length}` }; },
       delete: async () => {},
     },
   } } as unknown as Anthropic;
   const store: KVStore = {
-    get: async <T>(key: string) => (key === "uploadedFileIds" ? [] : "cached") as T,
+    get: async <T>(key: string) => (key === "uploadedFileIds" ? [] : key === "buildMemo" && memo ? memo : "cached") as T,
     set: async () => {}, remove: async () => {},
   };
   const bridge: BrowserBridge = {
     getHistory: async () => ({ sites: fixtureHistory(), totalSitesSeen: fixtureHistory().length }),
+    readFeeds: async (list) => {
+      feedReads.push(list);
+      return feeds ? feeds(list) : { pages: [], failed: [], rest: list };
+    },
     getPageHtml: scrape ?? (async ({ urls }) => { calls.push(urls); return { pages: [], failed: urls.map(url => ({ url, reason: "unavailable" })) }; }),
   };
   const now = new Date("2026-11-23T00:00:00Z");
   const { page } = await runHomepageBuild({ client, store, bridge, blockedSites, pinnedUrls, now, resumeSessionId: resume ? "session" : undefined, callbacks: { onLog: line => logs.push(line) } });
-  return { results, calls, logs, uploads, kickoffs, page };
+  return { results, calls, logs, uploads, kickoffs, page, timeline, feedReads };
 }
 
 test("filters history before capping and excludes blocked sites from the count", async () => {
@@ -273,19 +286,80 @@ test("the browser side is told which URLs are pinned, in the spelling the agent 
   expect(told).toEqual([[`${LIST}/`]]);
 });
 
-test("a feed is marked in the result the agent reads, and its items are counted in the log", async () => {
-  const feedHtml = "<h1>f</h1><article>1</article><article>2</article><article>3</article>";
-  const scrape: BrowserBridge["getPageHtml"] = async ({ urls }) => ({
-    pages: urls.map((url) => ({ url, title: url, html: url === LIST ? feedHtml : "<p>ok</p>", ...(url === LIST ? { kind: "feed" as const } : {}) })),
-    failed: [],
+// ---- 必ず読むフィード（AI が始める前に、号外が読んで置く） ----------------------
+
+const FEED = "https://feed.test/feed.xml";
+/** FEED だけがフィードとして読める、にせの読み手。 */
+const feedsOnly: BrowserBridge["readFeeds"] = async (urls) => ({
+  pages: urls
+    .filter((url) => url === FEED)
+    .map((url) => ({ url, finalUrl: url, title: "フィードの名前", html: "<h1>f</h1><article>1</article><article>2</article><article>3</article>", kind: "feed" as const, items: [] })),
+  failed: [],
+  rest: urls.filter((url) => url !== FEED),
+});
+
+test("a pinned feed is read and placed before the agent starts, listed in the kickoff, and never opened as a page", async () => {
+  const opened: string[][] = [];
+  const { kickoffs, logs, timeline } = await runTools({
+    urls: ["https://public.test"],
+    blockedSites: [],
+    scrape: loadsAll(opened),
+    pinnedUrls: [FEED, LIST],
+    feeds: feedsOnly,
   });
-  const { results, logs } = await runTools({ urls: ["https://public.test"], blockedSites: [], scrape, pinnedUrls: [LIST] });
-  const pages = JSON.parse(results[1].content[0].text).pages;
-  expect(pages.map((p: any) => [p.url, p.kind])).toEqual([
-    [LIST, "feed"],
-    ["https://public.test", undefined],
-  ]);
-  expect(logs.some((line) => line.startsWith(`mounted ${LIST} `) && line.endsWith(", feed, 3 items)"))).toBe(true);
+  // 最初の頼みごとより先に、フィードを作業場に置く。
+  expect(timeline[0]).toStartWith("upload ");
+  expect(timeline[1]).toBe("kickoff");
+  // 頼みごとには、置いた場所を書く。開くページ（数に入る方）には、フィードでなかったものだけ。
+  const [kickoff] = kickoffs;
+  expect(kickoff).toContain(KICKOFF_LABELS.feeds);
+  expect(kickoff).toContain(`- /mnt/session/uploads/feeds/`);
+  expect(kickoff).toContain("フィードの名前");
+  expect(kickoff).toContain(`- ${LIST}`);
+  expect(kickoff).not.toContain(`- ${FEED}`);
+  // ブラウザで開くのは、フィードでなかった必ず読むページと、エージェントが頼んだページだけ。
+  expect(opened).toEqual([[LIST, "https://public.test"]]);
+  expect(logs.some((line) => line.startsWith(`mounted ${FEED} -> /mnt/session/uploads/feeds/`) && line.endsWith(", feed, 3 items)"))).toBe(true);
+  expect(logs).toContain("feeds: 1 placed before the agent starts, 1 pinned page(s) left for the browser");
+});
+
+test(`feeds do not take the ${MAX_PAGES_PER_CALL} pages the agent opens`, async () => {
+  const asked = Array.from({ length: MAX_PAGES_PER_CALL }, (_, i) => `https://site-${i}.test/`);
+  const opened: string[][] = [];
+  await runTools({ urls: asked, blockedSites: [], scrape: loadsAll(opened), pinnedUrls: [FEED], feeds: feedsOnly });
+  expect(opened).toEqual([asked]);
+});
+
+test("a feed that redirected to a blocked site is not placed", async () => {
+  const { kickoffs, uploads, logs } = await runTools({
+    blockedSites: ["mail.google.com"],
+    pinnedUrls: [FEED],
+    feeds: async () => ({
+      pages: [{ url: FEED, finalUrl: "https://mail.google.com/feed", title: "Inbox", html: "<p>secret</p>", kind: "feed" as const }],
+      failed: [],
+      rest: [],
+    }),
+  });
+  expect(uploads).toEqual([]);
+  expect(kickoffs[0]).not.toContain(KICKOFF_LABELS.feeds);
+  expect(logs).toContain(`feed not read: ${FEED} (${BLOCKED_REASON})`);
+});
+
+test("on resume after the kickoff, feeds are not read again", async () => {
+  const history = [{ id: "kickoff", type: "user.message", content: [{ type: "text", text: "今日の紙面を作って。" }] }];
+  const { feedReads, kickoffs } = await runTools({ blockedSites: [], resume: true, pinnedUrls: [FEED], feeds: feedsOnly, script: { history, live: [] } });
+  expect(feedReads).toEqual([]);
+  expect(kickoffs).toEqual([]);
+});
+
+test("on resume before the kickoff, the feeds already placed are used again, not read and placed twice", async () => {
+  const placed = { url: FEED, title: "フィードの名前", mountPath: "/mnt/session/uploads/feeds/f_0.html", bytes: 10, kind: "feed" };
+  const memo = { sessionId: "session", history: [], sources: [], pinnedFeeds: { placed: [placed], pages: [LIST] } };
+  const { feedReads, uploads, kickoffs } = await runTools({ blockedSites: [], resume: true, pinnedUrls: [FEED, LIST], feeds: feedsOnly, memo, script: { history: [], live: [] } });
+  expect(feedReads).toEqual([]);
+  expect(uploads).toEqual([]);
+  expect(kickoffs[0]).toContain("- /mnt/session/uploads/feeds/f_0.html");
+  expect(kickoffs[0]).toContain(`- ${LIST}`);
 });
 
 test("on resume, a pinned page is added to a page request that was never answered", async () => {
@@ -335,10 +409,10 @@ test("a site blocked after the build began is not opened, pinned or not", async 
   expect(JSON.parse(results[1].content[0].text).failed[0]).toEqual({ url: LIST, reason: BLOCKED_REASON });
 });
 
-test("one call opens at most 8 pages; pinned pages take their places first", async () => {
-  const asked = Array.from({ length: 8 }, (_, i) => `https://site-${i}.test/`);
+test(`one call opens at most ${MAX_PAGES_PER_CALL} pages; pinned pages take their places first`, async () => {
+  const asked = Array.from({ length: MAX_PAGES_PER_CALL }, (_, i) => `https://site-${i}.test/`);
   const opened: string[][] = [];
   const { results } = await runTools({ urls: asked, blockedSites: [], scrape: loadsAll(opened), pinnedUrls: [LIST] });
-  expect(opened).toEqual([[LIST, ...asked.slice(0, 7)]]);
-  expect(JSON.parse(results[1].content[0].text).failed).toContainEqual({ url: "https://site-7.test/", reason: OVER_LIMIT_REASON });
+  expect(opened).toEqual([[LIST, ...asked.slice(0, MAX_PAGES_PER_CALL - 1)]]);
+  expect(JSON.parse(results[1].content[0].text).failed).toContainEqual({ url: asked.at(-1), reason: OVER_LIMIT_REASON });
 });

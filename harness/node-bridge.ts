@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { BrowserBridge, KVStore, RawSiteMetadata, ScrapedPage } from '@gogai/agent-core';
 
 import { cleanHtmlForLLM } from '../apps/extension/lib/clean-html';
-import { fetchFeed } from '../apps/extension/lib/feed';
+import { feedPages, fetchFeed } from '../apps/extension/lib/feed';
 import { itemsFromHtml } from '../apps/extension/lib/page-items';
 import { readPages, type PageReaders } from '../apps/extension/lib/read-pages';
 
@@ -98,28 +98,19 @@ const withAgent = (init?: RequestInit): RequestInit => ({
 });
 
 /**
- * 拡張機能と同じ読み分け（apps/extension/lib/read-pages.ts）を、ターミナルからの取得で動かす。
- * 必ず読むページは、まずフィードとして読む。ページは、拡張機能と同じ掃除（clean-html.ts）をして、
+ * 拡張機能と同じ読み方を、ターミナルからの取得で動かす。
+ * フィードは、拡張機能と同じ読み方（feed.ts の feedPages）。記事は、全部のフィードを合わせて100件まで。
+ */
+async function nodeReadFeeds(urls: string[]) {
+  const results = await Promise.all(urls.map((url) => fetchFeed(url, (u, init) => fetch(u, withAgent(init)))));
+  return feedPages(urls.map((url, i) => ({ url, result: results[i]! })));
+}
+
+/**
+ * ページは、拡張機能と同じ読み分け（apps/extension/lib/read-pages.ts）で、拡張機能と同じ掃除（clean-html.ts）をして、
  * 同じやり方で記事を抜き出す（page-items.ts）。窓は無いので、前でも裏でも同じ取り方。
  */
 const nodeReaders: PageReaders = {
-  async readFeeds(urls) {
-    const pages: ScrapedPage[] = [];
-    const failed: Array<{ url: string; reason: string }> = [];
-    const rest: string[] = [];
-    for (const [i, result] of (await Promise.all(urls.map((url) => fetchFeed(url, (u, init) => fetch(u, withAgent(init)))))).entries()) {
-      const url = urls[i]!;
-      if (result.kind === 'feed') {
-        pages.push({ url, finalUrl: result.finalUrl, title: result.title, html: result.html, kind: 'feed', items: result.items });
-      } else if (result.kind === 'failed') {
-        failed.push({ url, reason: result.reason });
-      } else {
-        rest.push(url);
-      }
-    }
-    return { pages, failed, rest };
-  },
-
   async scrape(urls) {
     const pages: ScrapedPage[] = [];
     const failed: Array<{ url: string; reason: string }> = [];
@@ -155,6 +146,8 @@ export const nodeBridge: BrowserBridge = {
     const sites = fixtureHistory();
     return { sites, totalSitesSeen: sites.length };
   },
+
+  readFeeds: nodeReadFeeds,
 
   getPageHtml: ({ urls, pinned = [] }) => readPages(urls, pinned, nodeReaders),
 };

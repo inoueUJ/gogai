@@ -33,8 +33,11 @@ export const GET_HISTORY_SCHEMA: ToolInputSchema = {
   required: [],
 };
 
-/** getPageHtml を1回呼んで開けるページの数。必ず読むページはそこで足すので、受け取る側でも守る。 */
-export const MAX_PAGES_PER_CALL = 8;
+/**
+ * getPageHtml を1回呼んで開けるページの数。必ず読むページはそこで足すので、受け取る側でも守る。
+ * フィードは数えない（号外が AI より先に読む）。タリさんは8。使う人が読みたいものを多く貼れるように、16にした。
+ */
+export const MAX_PAGES_PER_CALL = 16;
 
 export const GET_PAGE_HTML_SCHEMA: ToolInputSchema = {
   type: "object",

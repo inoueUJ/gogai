@@ -63,7 +63,7 @@ describe("parsePinnedUrls", () => {
     const { urls, rejected } = parsePinnedUrls(lines, []);
     expect(urls).toHaveLength(MAX_PINNED_URLS);
     expect(rejected).toHaveLength(2);
-    expect(rejected[0]!.reason).toBe(`${MAX_PINNED_URLS}つを超えた`);
+    expect(rejected[0]!.reason).toBe(`${MAX_PINNED_URLS}個を超えた`);
   });
 });
 
@@ -88,6 +88,18 @@ describe("buildKickoffMessage", () => {
     expect(buildKickoffMessage({ now, pinnedUrls: [] })).not.toContain(KICKOFF_LABELS.pinned);
   });
 
+  test("lists the feeds already placed in the workspace apart from the pages to open", () => {
+    const message = buildKickoffMessage({
+      now,
+      pinnedUrls: ["https://x.com/i/lists/123"],
+      feeds: [{ mountPath: "/mnt/session/uploads/feeds/a_0.html", title: "ブログ", bytes: 1200 }],
+    });
+    expect(message).toContain(`${KICKOFF_LABELS.feeds}`);
+    expect(message).toContain("- /mnt/session/uploads/feeds/a_0.html（ブログ、1200字）");
+    expect(message.indexOf("- https://x.com/i/lists/123")).toBeLessThan(message.indexOf(KICKOFF_LABELS.feeds));
+    expect(buildKickoffMessage({ now, feeds: [] })).not.toContain(KICKOFF_LABELS.feeds);
+  });
+
   test("keeps the user's standing instructions after the pinned pages", () => {
     const message = buildKickoffMessage({ now, pinnedUrls: ["https://x.com/i/lists/123"], userSystemPrompt: "技術の話を中心に" });
     expect(message.indexOf(KICKOFF_LABELS.pinned)).toBeLessThan(message.indexOf(KICKOFF_LABELS.standing));
@@ -99,7 +111,7 @@ describe("the prompt and the tools agree", () => {
   test("the prompt names what the kickoff message and the cleaner hand it", () => {
     // 頼み方の見出し（必ず読むページ）と、掃除が残す形（article、time datetime）を、指示文が指している。
     // 言い回しではなく、同じ言葉を使っているかを見る。見出しは KICKOFF_LABELS の1か所で決まる。
-    for (const phrase of [KICKOFF_LABELS.pinned, BLOCKED_REASON, OUTPUT_PATH, "<article>", "<time datetime="]) {
+    for (const phrase of [KICKOFF_LABELS.pinned, KICKOFF_LABELS.feeds, BLOCKED_REASON, OUTPUT_PATH, "<article>", "<time datetime="]) {
       expect(HOMEPAGE_SYSTEM_PROMPT).toContain(phrase);
     }
   });

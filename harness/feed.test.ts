@@ -3,12 +3,16 @@ import { describe, expect, test } from "bun:test";
 import { FRESH_DAYS } from "@gogai/agent-core";
 import {
   FEED_MAX_BYTES,
+  MAX_FEED_ARTICLES,
   MAX_FEED_ITEMS,
   MAX_SUMMARY_CHARS,
   feedItems,
+  feedPages,
   feedToHtml,
   fetchFeed,
   parseFeed,
+  shareArticles,
+  type Feed,
 } from "../apps/extension/lib/feed";
 import { ATOM, HTML_PAGE, RSS_10, RSS_20, manyItemsFeed } from "./fixtures/feeds";
 
@@ -150,23 +154,21 @@ describe("fetchFeed", () => {
     expect(result.kind).toBe("feed");
     if (result.kind !== "feed") return;
     expect(result.finalUrl).toBe("https://blog.test/feed.xml");
-    expect(result.items).toHaveLength(4);
-    expect(result.html).toContain("<article>");
+    expect(result.feed.items).toHaveLength(4);
     expect(lastInit?.credentials).toBe("omit");
   });
 
   test(`leaves out what is older than ${FRESH_DAYS} days before the agent reads it, keeps the undated, and says so`, async () => {
     // 11/21 6時（世界標準時）。11/19 1時の記事は53時間前で残り、11/18 0時と 11/17 12時の記事は3日より古い。
-    const result = await fetchFeed(
-      "https://blog.test/feed.xml",
-      answer(RSS_20, { headers: { "content-type": "application/rss+xml" } }),
-      new Date("2026-11-21T06:00:00Z"),
-    );
+    const url = "https://blog.test/feed.xml";
+    const result = await fetchFeed(url, answer(RSS_20, { headers: { "content-type": "application/rss+xml" } }), new Date("2026-11-21T06:00:00Z"));
     if (result.kind !== "feed") throw new Error(result.kind);
-    expect(result.items.map((item) => item.url)).toEqual(["https://blog.test/posts/guid", "https://blog.test/posts/undated"]);
-    expect(result.html.match(/<article>/g)).toHaveLength(2);
-    expect(result.html).not.toContain("https://blog.test/posts/map");
-    expect(result.html).toContain(`${FRESH_DAYS}日より古い記事は、紙面に載せられないので、号外が先に抜いた（2件）`);
+    expect(result.removedOld).toBe(2);
+    const [page] = feedPages([{ url, result }]).pages;
+    expect(page!.items!.map((item) => item.url)).toEqual(["https://blog.test/posts/guid", "https://blog.test/posts/undated"]);
+    expect(page!.html.match(/<article>/g)).toHaveLength(2);
+    expect(page!.html).not.toContain("https://blog.test/posts/map");
+    expect(page!.html).toContain(`${FRESH_DAYS}日より古い記事は、紙面に載せられないので、号外が先に抜いた（2件）`);
   });
 
   test("a feed served as text/html is still read: what decides is the content, not the label", async () => {
@@ -207,7 +209,7 @@ describe("fetchFeed", () => {
       at += part.length;
     }
     const result = await fetchFeed("https://sjis.test/feed", answer(bytes, { headers: { "content-type": "application/xml" } }));
-    expect(result.kind === "feed" && result.title).toBe("記事");
+    expect(result.kind === "feed" && result.feed.title).toBe("記事");
   });
 
   test(`stops reading at ${FEED_MAX_BYTES / 1024 / 1024} MB, and still reads the items before that`, async () => {
@@ -216,8 +218,45 @@ describe("fetchFeed", () => {
     const result = await fetchFeed("https://many.test/feed", answer(huge, { headers: { "content-type": "application/rss+xml" } }), NOW);
     expect(result.kind).toBe("feed");
     if (result.kind !== "feed") return;
-    expect(result.items.length).toBeGreaterThan(0);
-    expect(result.items.length).toBeLessThan(20);
+    expect(result.feed.items.length).toBeGreaterThan(0);
+    expect(result.feed.items.length).toBeLessThan(20);
+  });
+});
+
+describe("how many articles the agent is given", () => {
+  /** 記事を count 件持つ、作りもののフィード。 */
+  const feedOf = (name: string, count: number): Feed => ({
+    title: name,
+    items: Array.from({ length: count }, (_, i) => ({ title: `${name}${i}`, link: `https://${name}.test/${i}` })),
+  });
+  const counts = (feeds: Feed[]) => feeds.map((feed) => feed.items.length);
+
+  test(`at most ${MAX_FEED_ARTICLES} in all, taken one from each feed in turn, so a busy feed does not take the rest`, () => {
+    // 1本が200件、ほかの2本が3件。上から順に取ると、200件の1本で100件が埋まる。
+    const shared = shareArticles([feedOf("busy", 200), feedOf("a", 3), feedOf("b", 3)]);
+    expect(counts(shared)).toEqual([MAX_FEED_ARTICLES - 6, 3, 3]);
+    // 残すのは、それぞれの先頭（新しい方）から。
+    expect(shared[1]!.items.map((item) => item.title)).toEqual(["a0", "a1", "a2"]);
+  });
+
+  test("under the limit, nothing is cut", () => {
+    expect(counts(shareArticles([feedOf("a", 5), feedOf("b", 0), feedOf("c", 2)]))).toEqual([5, 0, 2]);
+    expect(counts(shareArticles([feedOf("a", 5), feedOf("b", 5)], 4))).toEqual([2, 2]);
+  });
+
+  test("a cut feed says how many it gave and how many it left out; pages and failures are passed on", () => {
+    const feed = (count: number) => ({ kind: "feed" as const, finalUrl: "https://busy.test/feed.xml", feed: feedOf("busy", count), removedOld: 0 });
+    const { pages, failed, rest } = feedPages([
+      { url: "https://busy.test/feed", result: feed(MAX_FEED_ARTICLES + 20) },
+      { url: "https://x.test/i/lists/1", result: { kind: "page" } },
+      { url: "https://gone.test/feed", result: { kind: "failed", reason: "feed: HTTP 404" } },
+    ]);
+    expect(pages.map((page) => [page.url, page.finalUrl, page.kind, page.items!.length])).toEqual([
+      ["https://busy.test/feed", "https://busy.test/feed.xml", "feed", MAX_FEED_ARTICLES],
+    ]);
+    expect(pages[0]!.html).toContain(`号外が新しい方から${MAX_FEED_ARTICLES}件だけ渡した（20件を抜いた）`);
+    expect(rest).toEqual(["https://x.test/i/lists/1"]);
+    expect(failed).toEqual([{ url: "https://gone.test/feed", reason: "feed: HTTP 404" }]);
   });
 });
 

@@ -61,7 +61,7 @@ export interface PageRef {
   /** モデルが「まず grep するか、全部読むか」を選ぶための大きさ。 */
   bytes: number;
   /**
-   * "feed" なら、RSS や Atom を読んで、記事の一覧に直したもの。
+   * "feed" なら、RSS や Atom を読んで、記事の一覧に直したもの。AI が始める前に、号外が作業場に置く。
    * エージェントは、指示文の「フィードの記事」の決まりで読む。
    */
   kind?: 'feed';
@@ -113,12 +113,18 @@ export interface BrowserBridge {
     maxResults: number;
   }): Promise<{ sites: RawSiteMetadata[]; totalSitesSeen: number }>;
 
+  /**
+   * 必ず読むページを、フィード（RSS か Atom）として読んでみる。窓は開かない。AI が始める前に1回だけ呼ぶ。
+   * 記事は、全部のフィードを合わせて上限まで。フィードでなかった URL は rest で返す（あとで getPageHtml で開く）。
+   */
+  readFeeds(urls: string[]): Promise<{ pages: ScrapedPage[]; failed: Array<{ url: string; reason: string }>; rest: string[] }>;
+
   getPageHtml(args: {
     urls: string[];
     loadDelayMs: number;
     /**
-     * urls のうち、使う人が「必ず読むページ」に貼ったもの。urls と同じ書き方で入っている。
-     * 動かす側は、読み方を変える印に使う（RSS なら直接読む、そうでなければ見える所で開く、など）。
+     * urls のうち、使う人が「必ず読むページ」に貼ったページ（フィードでなかったもの）。urls と同じ書き方で入っている。
+     * 動かす側は、読み方を変える印に使う（見える所で開く、など）。
      */
     pinned?: string[];
   }): Promise<{ pages: ScrapedPage[]; failed: Array<{ url: string; reason: string }> }>;

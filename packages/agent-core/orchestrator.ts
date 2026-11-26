@@ -30,6 +30,7 @@ import type {
   PageRef,
   RunCallbacks,
   RunPhase,
+  ScrapedPage,
 } from './types';
 
 type SessionEvent = Anthropic.Beta.Sessions.BetaManagedAgentsSessionEvent;
@@ -63,6 +64,18 @@ interface BuildMemo {
   history: string[];
   /** 読んで作業場に置いたページと、そこから号外が抜き出した記事。 */
   sources: PageSource[];
+  /**
+   * 必ず読むページを、AI が始める前に読み分けたもの（readPinnedFeeds）。最初の頼みごとの前に1回だけ作る。
+   * 再開しても、読み直さず、置き直さない。
+   */
+  pinnedFeeds?: PinnedFeeds;
+}
+
+interface PinnedFeeds {
+  /** 作業場に置いたフィード。最初の頼みごとに、場所を書く。 */
+  placed: PageRef[];
+  /** フィードではなかった、必ず読むページ。AI が開くページ（MAX_PAGES_PER_CALL）に数える。 */
+  pages: string[];
 }
 
 async function loadMemo(store: KVStore, sessionId: string): Promise<BuildMemo> {
@@ -176,7 +189,8 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
             rememberUpload,
             emit,
             blockedSites,
-            pinned,
+            // フィードは、もう作業場にある。ここで足すのは、ブラウザで開く必ず読むページだけ。
+            pinned: memo.pinnedFeeds?.pages ?? pinned,
             addPinned,
           });
           memo.sources.push(...read.sources);
@@ -306,6 +320,21 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
       }
 
       if (!kickedOff) {
+        // 必ず読むページのうち、フィードは、AI が始める前に号外が読んで作業場に置く。1回だけ。
+        if (!memo.pinnedFeeds) {
+          const read = await readPinnedFeeds({
+            client,
+            bridge,
+            sessionId,
+            rememberUpload,
+            emit,
+            blockedSites: await currentBlockedSites(),
+            pinned,
+          });
+          memo.pinnedFeeds = read.feeds;
+          memo.sources.push(...read.sources);
+          await saveMemo();
+        }
         await client.beta.sessions.events.send(sessionId, {
           events: [
             {
@@ -316,7 +345,8 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
                   text: buildKickoffMessage({
                     now: opts.now ?? new Date(),
                     userSystemPrompt: opts.userSystemPrompt,
-                    pinnedUrls: pinned,
+                    pinnedUrls: memo.pinnedFeeds.pages,
+                    feeds: memo.pinnedFeeds.placed,
                   }),
                 },
               ],
@@ -445,16 +475,40 @@ async function runGetHistory(
   return digest;
 }
 
+/** 読んだものを作業場に置くのに要るもの。 */
+interface PlaceContext {
+  client: Anthropic;
+  sessionId: string;
+  rememberUpload: (id: string) => Promise<void>;
+  emit: Emit;
+}
+
+/**
+ * 必ず読むページを、AI が始める前に読み分ける。フィードは号外がここで読み、作業場に置く。
+ *
+ * どの URL がフィードかは、読んでみるまで分からない。AI が始めてから読むと、AI はフィードも
+ * 開くページの数（MAX_PAGES_PER_CALL）に数えてしまい、履歴のサイトを少なく選ぶ。
+ * 先に読めば、最初の頼みごとで「フィードは読んである。開くのはこのページだけ」と言える。
+ */
+async function readPinnedFeeds(
+  ctx: PlaceContext & { bridge: BrowserBridge; blockedSites: string[]; pinned: string[] },
+): Promise<{ feeds: PinnedFeeds; sources: PageSource[] }> {
+  if (ctx.pinned.length === 0) return { feeds: { placed: [], pages: [] }, sources: [] };
+  const read = await ctx.bridge.readFeeds(ctx.pinned);
+  const safe = keepSafePages(read.pages, ctx.blockedSites);
+  const placed = await placePages(safe.pages, 'feeds', ctx, () => true);
+  // 読めなかったフィードは、記録にだけ出す。AI には、置けたものだけを伝える。
+  for (const f of [...read.failed, ...safe.blocked, ...placed.failures]) ctx.emit.log(`feed not read: ${f.url} (${f.reason})`);
+  ctx.emit.log(`feeds: ${placed.refs.length} placed before the agent starts, ${read.rest.length} pinned page(s) left for the browser`);
+  return { feeds: { placed: placed.refs, pages: read.rest }, sources: placed.sources };
+}
+
 async function runGetPageHtml(
   event: CustomToolUse,
-  ctx: {
-    client: Anthropic;
+  ctx: PlaceContext & {
     bridge: BrowserBridge;
-    sessionId: string;
-    rememberUpload: (id: string) => Promise<void>;
-    emit: Emit;
     blockedSites: string[];
-    /** 必ず読むページの全部。 */
+    /** ブラウザで開く、必ず読むページ（フィードは、もう作業場にある）。 */
     pinned: string[];
     /** 必ず読むページを、頼まれた分へ足すか。最初の1回だけ足す。 */
     addPinned: boolean;
@@ -487,7 +541,7 @@ async function runGetPageHtml(
   }
 
   // どれが必ず読むページかを、ブラウザの側に教える。エージェントが書いた形（末尾の / など）でも見分ける。
-  // 読み方（RSS なら直接、そうでなければ見える所で）は、ブラウザの側が決める。agent-core は窓を知らない。
+  // 読み方（見える所で開くか）は、ブラウザの側が決める。agent-core は窓を知らない。
   const pinnedKeys = new Set(ctx.pinned.map(canonicalUrl));
 
   // 1つも残らなければ、ブラウザに頼まない。取るためのウィンドウも開かない。
@@ -499,20 +553,57 @@ async function runGetPageHtml(
       })
     : { pages: [], failed: [] };
 
-  // 止める場所3：ページを送る前に、もう一度確かめる。
-  // 転送されて読ませたくないサイトに着くことがある。外向きに見える名前（fritz.box や社内の名前）が、
-  // 内側のアドレスを指していることもある。読んだ中身は、送る前にここで捨てる。
+  const safe = keepSafePages(loaded, ctx.blockedSites);
+  blocked.push(...safe.blocked);
+  if (blocked.length) ctx.emit.log(`blocked: ${blocked.length} url(s)`);
+
+  const placed = await placePages(safe.pages, 'pages', ctx, (url) => pinnedKeys.has(canonicalUrl(url)));
+  const refs = placed.refs;
+  const mountFailures = [...blocked, ...overLimit, ...failed, ...placed.failures];
+
+  if (refs.length === 0 && mountFailures.length > 0 && blocked.length === 0) {
+    throw new Error(
+      `ページを1つも作業場に置けなかった。読めなかったもの：${mountFailures
+        .map((f) => `${f.url}（${f.reason}）`)
+        .join('、')}`,
+    );
+  }
+
+  return { result: { pages: refs, failed: mountFailures }, sources: placed.sources };
+}
+
+/**
+ * 止める場所3：ページを送る前に、もう一度確かめる。フィードも同じ。
+ * 転送されて読ませたくないサイトに着くことがある。外向きに見える名前（fritz.box や社内の名前）が、
+ * 内側のアドレスを指していることもある。読んだ中身は、送る前にここで捨てる。
+ */
+function keepSafePages(
+  loaded: ScrapedPage[],
+  blockedSites: string[],
+): { pages: ScrapedPage[]; blocked: GetPageHtmlResult['failed'] } {
+  const blocked: GetPageHtmlResult['failed'] = [];
   const pages = loaded.filter((page) => {
-    const urlAllowed = !page.finalUrl || isAllowedUrl(page.finalUrl, ctx.blockedSites);
+    const urlAllowed = !page.finalUrl || isAllowedUrl(page.finalUrl, blockedSites);
     if (urlAllowed && !(page.ip && isPrivateAddress(page.ip))) return true;
     blocked.push({ url: page.url, reason: BLOCKED_REASON });
     return false;
   });
-  if (blocked.length) ctx.emit.log(`blocked: ${blocked.length} url(s)`);
+  return { pages, blocked };
+}
 
+/**
+ * 読んだものを Anthropic 側にファイルとして送り、作業場に置く。紙面を組み立てるときの相手（sources）も作る。
+ * folder は作業場の中の置き場（ページは pages、フィードは feeds）。置けなかったものは failures に入る。
+ */
+async function placePages(
+  pages: ScrapedPage[],
+  folder: 'pages' | 'feeds',
+  ctx: PlaceContext,
+  isPinned: (url: string) => boolean,
+): Promise<{ refs: PageRef[]; sources: PageSource[]; failures: GetPageHtmlResult['failed'] }> {
   const refs: PageRef[] = [];
   const sources: PageSource[] = [];
-  const mountFailures = [...blocked, ...overLimit, ...failed];
+  const failures: GetPageHtmlResult['failed'] = [];
 
   for (const page of pages) {
     try {
@@ -523,12 +614,12 @@ async function runGetPageHtml(
       });
       await ctx.rememberUpload(upload.id);
 
-      // 次に、そのファイルを作業場に置く。
-      // セッションは、まさにこの返事を待って止まっている最中。その間に置く。
+      // 次に、そのファイルを作業場に置く。セッションが止まっている間に置く
+      // （ページなら道具の返事を待っている最中、フィードなら最初の頼みごとの前）。
       const resource = await ctx.client.beta.sessions.resources.add(ctx.sessionId, {
         type: 'file',
         file_id: upload.id,
-        mount_path: `${UPLOAD_ROOT}/pages/${filename}`,
+        mount_path: `${UPLOAD_ROOT}/${folder}/${filename}`,
       });
 
       refs.push({
@@ -547,7 +638,7 @@ async function runGetPageHtml(
         site: siteOf(page.finalUrl ?? page.url) || siteOf(page.url),
         title: page.title,
         ...(page.kind === 'feed' ? { kind: 'feed' as const } : {}),
-        pinned: pinnedKeys.has(canonicalUrl(page.url)),
+        pinned: isPinned(page.url),
         items: page.items ?? [],
       });
       // 投稿（article）の数も記録に出す。タイムラインやフィードから何件取れたかを、人が確かめるため。
@@ -555,19 +646,10 @@ async function runGetPageHtml(
       const count = page.kind === 'feed' ? `, feed, ${posts} items` : posts ? `, ${posts} posts` : '';
       ctx.emit.log(`mounted ${page.url} -> ${resource.mount_path} (${page.html.length}b${count})`);
     } catch (err) {
-      mountFailures.push({ url: page.url, reason: `作業場に置けなかった：${String(err)}` });
+      failures.push({ url: page.url, reason: `作業場に置けなかった：${String(err)}` });
     }
   }
-
-  if (refs.length === 0 && mountFailures.length > 0 && blocked.length === 0) {
-    throw new Error(
-      `ページを1つも作業場に置けなかった。読めなかったもの：${mountFailures
-        .map((f) => `${f.url}（${f.reason}）`)
-        .join('、')}`,
-    );
-  }
-
-  return { result: { pages: refs, failed: mountFailures }, sources };
+  return { refs, sources, failures };
 }
 
 // ---------------------------------------------------------------------------

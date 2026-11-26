@@ -9,8 +9,12 @@ import { isAllowedUrl, isBlocked } from './site-filter';
  * ここは、書かれた行を読むだけ。chrome も node:* も読み込まないので、Chrome の外で試せる。
  */
 
-/** 道具が1回に開けるのは8ページ。そのうち、必ず読むページに使えるのはここまで。残りは履歴から選ぶ。 */
-export const MAX_PINNED_URLS = 5;
+/**
+ * 書ける行の数。フィードもページも合わせて。
+ * フィードは、号外が AI より先に読むので、AI が開くページ（MAX_PAGES_PER_CALL）には数えない。
+ * フィードでないページ（SNS のリストなど）は、AI が開くページに数え、残りを履歴から選ぶ。
+ */
+export const MAX_PINNED_URLS = 16;
 
 export interface PinnedUrls {
   /** 読むページ。書かれた順。 */
@@ -70,7 +74,7 @@ export function parsePinnedUrls(lines: string[], blockedSites: string[]): Pinned
       continue;
     }
     if (urls.length >= MAX_PINNED_URLS) {
-      rejected.push({ line, reason: `${MAX_PINNED_URLS}つを超えた` });
+      rejected.push({ line, reason: `${MAX_PINNED_URLS}個を超えた` });
       continue;
     }
     seen.add(key);

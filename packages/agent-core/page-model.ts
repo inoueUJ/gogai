@@ -10,8 +10,8 @@ import type { CatalogItem } from './types';
  * chrome も node:* も読み込まないので、Chrome の外で試せる（harness/page-model.test.ts）。
  */
 
-/** 1つのセクションに出す記事の数。 */
-export const MAX_ITEMS_PER_SECTION = 6;
+/** 1つのセクションに出す記事の数。貼れるものを増やしたので、1つのセクションは短くした（6から5）。 */
+export const MAX_ITEMS_PER_SECTION = 5;
 /** 一番上に出す数。 */
 export const TOP_COUNT = 3;
 /**
@@ -222,7 +222,7 @@ export interface BuildPageInput {
  *
  * - セクションはサイトごと。並びは、貼ったサイト（貼った順）、履歴のサイト（よく見る順）、そのほか（読んだ順）。
  * - 同じ記事が2つのサイトのページにあれば、両方のセクションに出す。
- * - セクションの中は、新しい記事が先（AI の順）、そのあとに日付の無い記事と前に載せた記事（AI の順）。6件まで。
+ * - セクションの中は、新しい記事が先（AI の順）、そのあとに日付の無い記事と前に載せた記事（AI の順）。MAX_ITEMS_PER_SECTION 件まで。
  * - 日付が確かめられて、FRESH_DAYS 日より古いものは載せない。
  * - 前に載せた記事は、初めて載せた日から FRESH_DAYS 日たったら載せない。日付の無い記事も、これで消える。
  * - 今日の3本は、新しい記事のうち、AI の順で先の3つ。

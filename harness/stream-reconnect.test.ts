@@ -64,6 +64,7 @@ test("reconnects when the stream closes before the session finishes", async () =
   };
   const bridge: BrowserBridge = {
     getHistory: async () => ({ sites: fixtureHistory(), totalSitesSeen: fixtureHistory().length }),
+    readFeeds: async (urls) => ({ pages: [], failed: [], rest: urls }),
     getPageHtml: async ({ urls }) => ({ pages: urls.map((url) => ({ url, title: "t", html: '<a href="https://example.com/a">a</a>', items: [{ url: "https://example.com/a" }] })), failed: [] }),
   };
 
@@ -137,6 +138,7 @@ test("resends a tool result whose send failed, without re-running the tool", asy
   };
   const bridge: BrowserBridge = {
     getHistory: async () => ({ sites: fixtureHistory(), totalSitesSeen: fixtureHistory().length }),
+    readFeeds: async (urls) => ({ pages: [], failed: [], rest: urls }),
     getPageHtml: async ({ urls }) => {
       scrapes++;
       return { pages: urls.map((url) => ({ url, title: "t", html: '<a href="https://example.com/a">a</a>', items: [{ url: "https://example.com/a" }] })), failed: [] };

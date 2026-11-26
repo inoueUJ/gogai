@@ -1,7 +1,7 @@
 import { isPrivateAddress, type BrowserBridge, type ScrapedPage } from "@gogai/agent-core";
 
 import { cleanHtmlForLLM } from "./clean-html";
-import { fetchFeed } from "./feed";
+import { feedPages, fetchFeed } from "./feed";
 import { itemsFromHtml } from "./page-items";
 
 type ScrapeReport = Awaited<ReturnType<BrowserBridge["getPageHtml"]>>;
@@ -301,17 +301,14 @@ export async function scrapeUrls(
 
 /**
  * 使う人が「必ず読むページ」に貼った URL を、まず RSS として読んでみる（lib/feed.ts）。窓は開かない。
- * RSS でなかった URL は rest で返す。呼んだ側が、ブラウザで開く。
+ * AI が始める前に、号外（agent-core の orchestrator.ts）が呼ぶ。記事は、全部のフィードを合わせて100件まで。
+ * RSS でなかった URL は rest で返す。呼んだ側が、あとでブラウザで開く。
  *
  * ページと同じく、どのアドレスから届いたかを見る。外向きの名前が家の中のアドレスを指していたら、
  * orchestrator が、送る前に捨てる（止める場所3）。拡張機能が自分で取りに行く分は、タブではなく
  * 裏側（tabId -1）の通信として見える。上の、API のアドレスを覚える仕組みと同じ見え方。
  */
 export async function readFeeds(urls: string[]): Promise<ScrapeReport & { rest: string[] }> {
-  const pages: ScrapedPage[] = [];
-  const failed: ScrapeReport["failed"] = [];
-  const rest: string[] = [];
-
   // 着いた URL ごとの、つないだアドレス。転送されたら、最後に着いた先で見る。
   const addresses = new Map<string, string | undefined>();
   const recordAddress = (details: { url: string; ip?: string }) => {
@@ -327,33 +324,19 @@ export async function readFeeds(urls: string[]): Promise<ScrapeReport & { rest: 
 
   try {
     const results = await Promise.all(urls.map((url) => fetchFeed(url)));
-    for (const [i, result] of results.entries()) {
-      const url = urls[i]!;
-      if (result.kind === "page") {
-        rest.push(url);
-      } else if (result.kind === "failed") {
-        failed.push({ url, reason: result.reason });
-      } else {
-        // 「どこから届いたか」の知らせは、取り終わるより少し遅れて届くことがある。少しだけ待つ。
-        for (let n = 0; direct && n < 10 && !addresses.has(result.finalUrl); n++) {
-          await new Promise((resolve) => setTimeout(resolve, 20));
-        }
-        pages.push({
-          url,
-          finalUrl: result.finalUrl,
-          ip: addresses.get(result.finalUrl),
-          title: result.title,
-          html: result.html,
-          kind: "feed",
-          items: result.items,
-        });
+    const read = feedPages(urls.map((url, i) => ({ url, result: results[i]! })));
+    const pages: ScrapedPage[] = [];
+    for (const page of read.pages) {
+      // 「どこから届いたか」の知らせは、取り終わるより少し遅れて届くことがある。少しだけ待つ。
+      for (let n = 0; direct && n < 10 && !addresses.has(page.finalUrl); n++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
+      pages.push({ ...page, ip: addresses.get(page.finalUrl) });
     }
+    return { pages, failed: read.failed, rest: read.rest };
   } finally {
     browser.webRequest.onResponseStarted.removeListener(recordAddress);
   }
-
-  return { pages, failed, rest };
 }
 
 async function waitForTabLoad(

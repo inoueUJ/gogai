@@ -110,10 +110,11 @@ export function SettingsModal({
           />
         </label>
         <p id="pinned-urls-help" style={{ color: "#888", fontSize: 12, margin: "6px 0 0" }}>
-          1行に1つ。ページの URL でも、フィード（RSS、Atom）の URL でもよい。最大{MAX_PINNED_URLS}つ。
-          フィードは、窓を開かずに直接読む。ふつうのページ（SNS のリストなど）は、ログインしないと見えないものも読める。
+          1行に1つ。ページの URL でも、フィード（RSS、Atom）の URL でもよい。合わせて最大{MAX_PINNED_URLS}個。
+          フィードは、窓を開かずに直接読む。履歴から選ぶページは減らない。
+          ふつうのページ（SNS のリストなど）は、ログインしないと見えないものも読める。
           その代わり、読んでいる間（1ページ15秒ほど）、そのページの窓が前に出て、キー入力もそちらに向く。毎朝の自動作成でも出る。
-          ここに書いた分だけ、履歴から選ぶページが減る（合わせて{MAX_PAGES_PER_CALL}つまで）。
+          ふつうのページを書いた分だけ、履歴から選ぶページが減る（合わせて{MAX_PAGES_PER_CALL}ページまで）。
         </p>
         <p
           id="pinned-urls-status"

@@ -11,7 +11,7 @@
  * htmlparser2 にも RSS を読む関数（parseFeed）がある。使わないのは、Atom で、記事のリンクではなく
  * フィード自身のリンク（rel="self"）を拾うことがあり、日時も「出した日」ではなく「直した日」を取るから。
  */
-import { FRESH_DAYS, isTooOld, type CatalogItem } from '@gogai/agent-core';
+import { FRESH_DAYS, isTooOld, type CatalogItem, type ScrapedPage } from '@gogai/agent-core';
 import { DomUtils, parseDocument } from 'htmlparser2';
 
 import { looksLikePerson } from './page-items';
@@ -41,6 +41,11 @@ export interface Feed {
 
 /** 1つのフィードから渡す記事の数。新しい順に、ここまで。 */
 export const MAX_FEED_ITEMS = 30;
+/**
+ * 全部のフィードを合わせて、AI に渡す記事の数。料金が増えすぎないように。
+ * 記事1つは500字ほど（本物のフィード6本で測った）。100件で、掃除したページ3枚ほど。
+ */
+export const MAX_FEED_ARTICLES = 100;
 /** 記事1つの「ひとこと」の長さ（字数）。本文まるごとは渡さない。 */
 export const MAX_SUMMARY_CHARS = 300;
 /** 取りに行って、待つ長さ。 */
@@ -250,15 +255,17 @@ const esc = (s: string) =>
  * エージェントに渡す HTML。記事1つが <article> 1つ。題のリンク、<time datetime>、ひとこと。
  * 投稿と同じ部品（article と time）を使う。どれが新しいかは、号外が日時で決める（agent-core の page-model.ts）。
  * 字は全部、こちらで書き直してから入れる。フィードに書いてあったタグは、1つも通さない。
- * removedOld は、古すぎて先に抜いた記事の数。空に見えるフィードを、読めなかったと取り違えないように書く。
+ * cut は、号外が先に抜いた記事の数。old は古すぎた記事、over は記事の数の上限（MAX_FEED_ARTICLES）を超えた分。
+ * 空に見えるフィードや、記事の少ないフィードを、読めなかったと取り違えないように書く。
  */
-export function feedToHtml(feed: Feed, feedUrl: string, removedOld = 0): string {
+export function feedToHtml(feed: Feed, feedUrl: string, cut: { old?: number; over?: number } = {}): string {
   const lines = [
     `<h1>${esc(feed.title)}</h1>`,
     `<p>フィード（RSS か Atom）。号外が ${esc(feedUrl)} から直接読んだ。記事1つが article 1つで、新しい順。</p>`,
   ];
   if (feed.site) lines.push(`<p>サイト：<a href="${esc(feed.site)}">${esc(feed.site)}</a></p>`);
-  if (removedOld) lines.push(`<p>${FRESH_DAYS}日より古い記事は、紙面に載せられないので、号外が先に抜いた（${removedOld}件）。</p>`);
+  if (cut.old) lines.push(`<p>${FRESH_DAYS}日より古い記事は、紙面に載せられないので、号外が先に抜いた（${cut.old}件）。</p>`);
+  if (cut.over) lines.push(`<p>全部のフィードで記事が多いので、号外が新しい方から${feed.items.length}件だけ渡した（${cut.over}件を抜いた）。</p>`);
   if (feed.items.length === 0) lines.push('<p>記事が1つも無い。</p>');
   for (const item of feed.items) {
     lines.push('<article>', `<h2><a href="${esc(item.link)}">${esc(item.title)}</a></h2>`);
@@ -279,9 +286,59 @@ export function feedItems(feed: Feed): CatalogItem[] {
   }));
 }
 
+/**
+ * 記事を、全部のフィードを合わせて max 件までにする。各フィードから、新しい順に1件ずつ順に取る。
+ * 新しい記事の多いフィード（月曜の会社のブログなど）が、ほかのフィードの分まで取らないように。
+ */
+export function shareArticles(feeds: Feed[], max = MAX_FEED_ARTICLES): Feed[] {
+  const keep = feeds.map(() => 0);
+  let total = 0;
+  for (let round = 0; total < max; round++) {
+    let took = false;
+    for (const [i, feed] of feeds.entries()) {
+      if (total < max && round < feed.items.length) {
+        keep[i]! += 1;
+        total += 1;
+        took = true;
+      }
+    }
+    if (!took) break;
+  }
+  return feeds.map((feed, i) => ({ ...feed, items: feed.items.slice(0, keep[i]) }));
+}
+
+/**
+ * 読んでみた結果を、AI に渡すページにする。記事は、全部のフィードを合わせて MAX_FEED_ARTICLES 件まで（shareArticles）。
+ * フィードでなかった URL は rest で返す。呼んだ側が、ブラウザで開く。
+ * 拡張機能の裏側（lib/scraper.ts）と harness（node-bridge.ts）が、取り方だけ変えて、同じようにここを通る。
+ */
+export function feedPages(read: Array<{ url: string; result: FeedFetch }>): {
+  pages: Array<ScrapedPage & { finalUrl: string }>;
+  failed: Array<{ url: string; reason: string }>;
+  rest: string[];
+} {
+  const feeds = read.flatMap(({ url, result }) => (result.kind === 'feed' ? [{ url, ...result }] : []));
+  const shared = shareArticles(feeds.map((f) => f.feed));
+  return {
+    pages: feeds.map((f, i) => {
+      const feed = shared[i]!;
+      return {
+        url: f.url,
+        finalUrl: f.finalUrl,
+        title: feed.title,
+        html: feedToHtml(feed, f.finalUrl, { old: f.removedOld, over: f.feed.items.length - feed.items.length }),
+        kind: 'feed' as const,
+        items: feedItems(feed),
+      };
+    }),
+    failed: read.flatMap(({ url, result }) => (result.kind === 'failed' ? [{ url, reason: result.reason }] : [])),
+    rest: read.flatMap(({ url, result }) => (result.kind === 'page' ? [url] : [])),
+  };
+}
+
 export type FeedFetch =
-  /** RSS か Atom だった。直した HTML と、記事の事実を返す。 */
-  | { kind: 'feed'; finalUrl: string; title: string; html: string; items: CatalogItem[] }
+  /** RSS か Atom だった。古すぎる記事を抜いたフィードと、抜いた数を返す。HTML に直すのは feedPages。 */
+  | { kind: 'feed'; finalUrl: string; feed: Feed; removedOld: number }
   /** RSS ではなかった（か、分からなかった）。ブラウザで、ページとして開く。 */
   | { kind: 'page' }
   /** 自分で RSS だと名乗ったのに、読めなかった。ブラウザでは開かない。 */
@@ -380,11 +437,5 @@ export async function fetchFeed(
     return saysFeed ? { kind: 'failed', reason: 'feed: not a readable RSS or Atom document' } : { kind: 'page' };
   }
   const recent: Feed = { ...feed, items: feed.items.filter((item) => !isTooOld(item.date, now)) };
-  return {
-    kind: 'feed',
-    finalUrl,
-    title: feed.title,
-    html: feedToHtml(recent, finalUrl, feed.items.length - recent.items.length),
-    items: feedItems(recent),
-  };
+  return { kind: 'feed', finalUrl, feed: recent, removedOld: feed.items.length - recent.items.length };
 }
