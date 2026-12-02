@@ -406,6 +406,173 @@ body {
   }
 }
 
+/*
+ * ---- 設定：必ず読むページの一覧（components/PinnedList.tsx） ----
+ * 1つの URL が、1行の札。左から、つまむ点々、順番、サイトのアイコン、URL、消すボタン。
+ *
+ * 色は、tokens.css の変数を使わず、設定ダイアログと同じ決め打ちの色にする。
+ * ダイアログは、暗い画面のときも白い。変数を使うと、白い地に白い字になる。
+ */
+.pin-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  color: #333;
+  font-size: 14px;
+}
+.pin-count {
+  color: #666;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pin-note {
+  margin: 6px 0 0;
+  color: #666;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pin-note.bad {
+  color: #c0392b;
+}
+.pin-note:empty {
+  margin: 0;
+}
+.pin-more summary {
+  cursor: pointer;
+}
+.pin-more p {
+  margin: 4px 0 0;
+}
+.pin-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+}
+.pin-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 4px 4px;
+}
+.pin-row + .pin-row {
+  border-top: 1px solid #eee;
+}
+.pin-row.dragging {
+  opacity: 0.4;
+}
+/* 落とす場所の線。枠の内側に引くので、札の高さは変わらない。 */
+.pin-row.drop-before {
+  box-shadow: inset 0 2px 0 #0066cc;
+}
+.pin-row.drop-after {
+  box-shadow: inset 0 -2px 0 #0066cc;
+}
+.pin-grip,
+.pin-remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: #767676;
+}
+.pin-grip {
+  cursor: grab;
+}
+.pin-grip:active {
+  cursor: grabbing;
+}
+.pin-remove {
+  width: 32px;
+  height: 32px;
+  color: #666;
+  cursor: pointer;
+}
+.pin-grip:hover,
+.pin-remove:hover {
+  background: #f0f0f0;
+  color: #333;
+}
+.pin-grip:focus-visible,
+.pin-remove:focus-visible {
+  outline: 2px solid #0066cc;
+  outline-offset: 1px;
+}
+.pin-num {
+  flex: none;
+  width: 16px;
+  text-align: right;
+  color: #666;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pin-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.pin-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  color: #333;
+  font-size: 14px;
+  line-height: 20px;
+}
+.pin-url {
+  overflow-wrap: anywhere;
+}
+.pin-problem {
+  color: #c0392b;
+  font-size: 12px;
+  line-height: 17px;
+}
+.pin-add {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.pin-add input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  background: #fff;
+  color: #333;
+  font: inherit;
+  font-size: 14px;
+}
+.pin-add button {
+  padding: 8px 16px;
+  border: 1px solid #8a8a8a;
+  border-radius: 4px;
+  background: #fff;
+  color: #333;
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pin-add button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.pin-add input:focus-visible,
+.pin-add button:focus-visible {
+  outline: 2px solid #0066cc;
+  outline-offset: 1px;
+}
+
 /* ---- まだ1度も作っていないときの画面 ---- */
 .intro {
   max-width: 560px;

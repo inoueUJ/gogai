@@ -83,3 +83,42 @@ export function parsePinnedUrls(lines: string[], blockedSites: string[]): Pinned
 
   return { urls, rejected };
 }
+
+/**
+ * 設定の一覧（1つの URL が1行の札）に、貼られた行を足す。足したあとの一覧と、足せなかった行を返す。
+ *
+ * 行の確かめは parsePinnedUrls と同じ。もう入っているページと、上限を超えた分は、理由を付けて返す。
+ * いまの一覧は、確かめ直さない。貼ったあとで「読まないサイト」に入れたページも、札として残す。
+ * 読むかどうかは、作るときに parsePinnedUrls がもう一度決める。
+ */
+export function addPinnedUrls(current: string[], lines: string[], blockedSites: string[]): PinnedUrls {
+  const parsed = parsePinnedUrls(lines, blockedSites);
+  const urls = [...current];
+  const rejected = [...parsed.rejected];
+  const have = new Set(current.map(canonicalUrl));
+
+  for (const url of parsed.urls) {
+    if (have.has(canonicalUrl(url))) {
+      rejected.push({ line: url, reason: 'もう入っている' });
+    } else if (urls.length >= MAX_PINNED_URLS) {
+      rejected.push({ line: url, reason: `${MAX_PINNED_URLS}個を超えた` });
+    } else {
+      have.add(canonicalUrl(url));
+      urls.push(url);
+    }
+  }
+  return { urls, rejected };
+}
+
+/**
+ * 一覧の from 番目を、to 番目に動かす。ほかは、順番を保ったまま詰める。元の一覧は変えない。
+ * 番号が一覧の外なら、何も動かさない。
+ */
+export function moveItem<T>(list: readonly T[], from: number, to: number): T[] {
+  const next = [...list];
+  const inside = (i: number) => Number.isInteger(i) && i >= 0 && i < next.length;
+  if (!inside(from) || !inside(to) || from === to) return next;
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item as T);
+  return next;
+}

@@ -6,8 +6,10 @@ import {
   KICKOFF_LABELS,
   OUTPUT_PATH,
   MAX_PINNED_URLS,
+  addPinnedUrls,
   buildKickoffMessage,
   canonicalUrl,
+  moveItem,
   parsePinnedUrls,
 } from "@gogai/agent-core";
 
@@ -71,6 +73,68 @@ describe("canonicalUrl", () => {
   test("ignores a trailing slash and a fragment, keeps the query", () => {
     expect(canonicalUrl("https://x.com/i/lists/1/#a")).toBe("https://x.com/i/lists/1");
     expect(canonicalUrl("https://x.com/search?q=a")).not.toBe(canonicalUrl("https://x.com/search?q=b"));
+  });
+});
+
+describe("addPinnedUrls", () => {
+  const current = ["https://a.test/feed", "https://b.test/list"];
+
+  test("adds the pasted lines after the ones already there, in the order pasted", () => {
+    const { urls, rejected } = addPinnedUrls(current, ["c.test/feed", "", "https://d.test/"], []);
+    expect(urls).toEqual([...current, "https://c.test/feed", "https://d.test/"]);
+    expect(rejected).toEqual([]);
+  });
+
+  test("a page already in the list is not added twice, and the reason is given", () => {
+    const { urls, rejected } = addPinnedUrls(current, ["https://a.test/feed/", "https://c.test/"], []);
+    expect(urls).toEqual([...current, "https://c.test/"]);
+    expect(rejected).toEqual([{ line: "https://a.test/feed/", reason: "もう入っている" }]);
+  });
+
+  test("a line that cannot be read is given back with the reason, and the rest is added", () => {
+    const { urls, rejected } = addPinnedUrls(current, ["not a url", "https://c.test/"], []);
+    expect(urls).toEqual([...current, "https://c.test/"]);
+    expect(rejected).toEqual([{ line: "not a url", reason: "URL の形ではない" }]);
+  });
+
+  test("stops at the limit, counting the ones already there", () => {
+    const full = Array.from({ length: MAX_PINNED_URLS - 1 }, (_, i) => `https://example.org/page/${i}`);
+    const { urls, rejected } = addPinnedUrls(full, ["https://c.test/", "https://d.test/"], []);
+    expect(urls).toEqual([...full, "https://c.test/"]);
+    expect(rejected).toEqual([{ line: "https://d.test/", reason: `${MAX_PINNED_URLS}個を超えた` }]);
+  });
+
+  test("keeps a page that was blocked after it was pinned: the build decides, not the list", () => {
+    const { urls, rejected } = addPinnedUrls(["https://mail.google.com/mail/"], ["https://c.test/"], DEFAULT_BLOCKED_SITES);
+    expect(urls).toEqual(["https://mail.google.com/mail/", "https://c.test/"]);
+    expect(rejected).toEqual([]);
+  });
+
+  test("does not change the list it was given", () => {
+    addPinnedUrls(current, ["https://c.test/"], []);
+    expect(current).toEqual(["https://a.test/feed", "https://b.test/list"]);
+  });
+});
+
+describe("moveItem", () => {
+  const list = ["a", "b", "c", "d"];
+
+  test("moves one item up or down, keeping the others in order", () => {
+    expect(moveItem(list, 3, 0)).toEqual(["d", "a", "b", "c"]);
+    expect(moveItem(list, 0, 2)).toEqual(["b", "c", "a", "d"]);
+    expect(moveItem(list, 1, 2)).toEqual(["a", "c", "b", "d"]);
+  });
+
+  test("moves nothing when a position is outside the list, or the same", () => {
+    expect(moveItem(list, 1, 1)).toEqual(list);
+    expect(moveItem(list, -1, 2)).toEqual(list);
+    expect(moveItem(list, 1, 4)).toEqual(list);
+    expect(moveItem(list, 0.5, 2)).toEqual(list);
+  });
+
+  test("does not change the list it was given", () => {
+    moveItem(list, 3, 0);
+    expect(list).toEqual(["a", "b", "c", "d"]);
   });
 });
 

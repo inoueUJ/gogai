@@ -1,14 +1,9 @@
 import { useState } from "react";
-import {
-  MAX_PAGES_PER_CALL,
-  MAX_PINNED_URLS,
-  MODEL_CHOICES,
-  normalizeBlockList,
-  parsePinnedUrls,
-  type HomepageModel,
-} from "@gogai/agent-core";
+import { MODEL_CHOICES, normalizeBlockList, type HomepageModel } from "@gogai/agent-core";
 import { looksLikeApiKey, maskApiKey } from "@/lib/api-key";
+import { faviconUrl } from "@/lib/favicon";
 import type { ReplaceKeyResult } from "@/lib/protocol";
+import { PinnedList } from "./PinnedList";
 import { btn } from "./ui";
 
 /** 入れ替えの結果を、画面に出す1文にする。 */
@@ -46,11 +41,10 @@ export function SettingsModal({
   onSave: (blockedSites: string[], pinnedUrls: string[]) => void;
 }) {
   const [blockedDraft, setBlockedDraft] = useState(blockedSites.join("\n"));
-  const [pinnedDraft, setPinnedDraft] = useState(pinnedUrls.join("\n"));
-  // 書いている途中から、どの行を読み、どの行を読まないかを出す。
-  // 打ち間違えた URL が、黙って消えないようにする。「読まないサイト」は、いま書いてある方で確かめる。
+  // 必ず読むページの一覧は、札で触る（PinnedList）。ここで持つのは下書きで、保存するまで元の設定は変わらない。
+  const [pinnedDraft, setPinnedDraft] = useState(pinnedUrls);
+  // 「読まないサイト」は、いま書いてある方で確かめる。入っているページの札は、その場で「読まない」と出る。
   const blockedList = normalizeBlockList(blockedDraft.split("\n"));
-  const pinned = parsePinnedUrls(pinnedDraft.split("\n"), blockedList);
   const [keyDraft, setKeyDraft] = useState("");
   const [replacing, setReplacing] = useState(false);
   const [keyResult, setKeyResult] = useState<ReplaceKeyResult | null>(null);
@@ -81,31 +75,7 @@ export function SettingsModal({
     >
       <div style={{ backgroundColor: "white", borderRadius: 8, padding: 24, width: "90%", maxWidth: 600, maxHeight: "90vh", overflowY: "auto" }}>
         <h2 style={{ marginTop: 0, color: "#333" }}>設定</h2>
-        <label style={{ display: "block", marginTop: 16, color: "#333", fontSize: 14 }}>
-          必ず読むページ
-          <textarea
-            value={pinnedDraft}
-            onChange={(e) => setPinnedDraft(e.target.value)}
-            placeholder={"例：\nhttps://example.com/feed（ブログやニュースのフィード）\nhttps://example.com/lists/123（SNS のリスト）"}
-            aria-describedby="pinned-urls-help pinned-urls-status"
-            style={{ width: "100%", boxSizing: "border-box", minHeight: 80, marginTop: 8, padding: 12, fontSize: 14, borderRadius: 4, border: "1px solid #ddd", fontFamily: "inherit" }}
-          />
-        </label>
-        <p id="pinned-urls-help" style={{ color: "#888", fontSize: 12, margin: "6px 0 0" }}>
-          1行に1つ。ページの URL でも、フィード（RSS、Atom）の URL でもよい。合わせて最大{MAX_PINNED_URLS}個。
-          フィードは、窓を開かずに直接読む。履歴から選ぶページは減らない。
-          ふつうのページ（SNS のリストなど）は、ログインしないと見えないものも読める。
-          その代わり、読んでいる間（1ページ15秒ほど）、そのページの窓が前に出て、キー入力もそちらに向く。毎朝の自動作成でも出る。
-          ふつうのページを書いた分だけ、履歴から選ぶページが減る（合わせて{MAX_PAGES_PER_CALL}ページまで）。
-        </p>
-        <p
-          id="pinned-urls-status"
-          role="status"
-          style={{ color: pinned.rejected.length ? "#c0392b" : "#888", fontSize: 12, margin: "4px 0 0" }}
-        >
-          {pinned.urls.length > 0 && `${pinned.urls.length}件を読む。`}
-          {pinned.rejected.map(({ line, reason }) => `読まない行：${line}（${reason}）。`).join("")}
-        </p>
+        <PinnedList urls={pinnedDraft} blockedSites={blockedList} onChange={setPinnedDraft} iconFor={faviconUrl} />
         <label style={{ display: "block", marginTop: 16, color: "#333", fontSize: 14 }}>
           エージェントが決して読まないサイト
           <textarea
@@ -197,7 +167,7 @@ export function SettingsModal({
           >
             やめる
           </button>
-          <button onClick={() => onSave(blockedList, pinned.urls)} style={btn}>
+          <button onClick={() => onSave(blockedList, pinnedDraft)} style={btn}>
             保存して作り直す
           </button>
         </div>
