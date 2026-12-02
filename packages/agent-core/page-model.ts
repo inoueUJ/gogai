@@ -127,6 +127,14 @@ export interface PageSource {
   items: CatalogItem[];
 }
 
+/**
+ * サイトの名前の決め方。AI が付けた名前、無ければ、そのサイトのフィードの題名、無ければ、ホスト名。
+ * 紙面の見出しと、設定の札（pinned-info.ts）が、同じ名前を出すために、1か所で決める。
+ */
+export function siteNamer(agent: AgentPage, sources: PageSource[]): (site: string) => string {
+  return (site) => agent.names[site] || sources.find((s) => s.site === site && s.kind === 'feed')?.title || site;
+}
+
 /** 枠のセクションの鍵の頭。ホスト名には「:」が入らないので、サイトの鍵と重ならない。 */
 const GROUP_KEY = 'group:';
 
@@ -274,10 +282,7 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
     }
   }
 
-  const nameOf = (site: string): string =>
-    agent.names[site] ||
-    sources.find((s) => s.site === site && s.kind === 'feed')?.title ||
-    site;
+  const nameOf = siteNamer(agent, sources);
 
   const bySection = new Map<string, { fresh: PageEntry[]; rest: PageEntry[] }>();
   const quizFor = new Map<string, AgentItem['quiz']>();

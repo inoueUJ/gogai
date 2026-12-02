@@ -6,11 +6,13 @@ import {
   parseAgentPage,
   rememberShown,
   shownDaysAgo,
+  siteNamer,
   siteOf,
   type AgentPage,
   type PageSource,
 } from './page-model';
 import { canonicalUrl, parsePinnedUrls, type PinnedGroup } from './pinned';
+import { rememberPinnedInfo } from './pinned-info';
 import { BLOCKED_REASON, OUTPUT_PATH, buildKickoffMessage } from './prompt';
 import { DEFAULTS, MAX_PAGES_PER_CALL } from './schemas';
 import {
@@ -421,6 +423,12 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
     );
     for (const reason of [...delivered.problems, ...dropped].slice(0, 10)) emit.log(`dropped: ${reason}`);
     if (page.sections.length) await store.set(STORAGE_KEYS.shownHistory, rememberShown(shown, page, now));
+    // 必ず読むページの、名前と読み方を覚える。読んだページの記録（memo）は、このあと消すので、札に出す分だけを残す。
+    const known = await store.get<unknown>(STORAGE_KEYS.pinnedInfo);
+    await store.set(
+      STORAGE_KEYS.pinnedInfo,
+      rememberPinnedInfo(known, pinned, memo.sources, siteNamer(delivered.page, memo.sources)),
+    );
     emit.phase('done');
     return { page, sessionId, source: delivered.source };
   } finally {

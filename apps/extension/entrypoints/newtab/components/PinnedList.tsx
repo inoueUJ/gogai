@@ -8,11 +8,13 @@ import {
   fromPinnedEntries,
   movePinnedEntry,
   parsePinnedUrls,
+  pinnedInfoFor,
   removePinnedUrl,
   renamePinnedGroup,
   stepPinnedEntry,
   ungroupPinnedEntry,
   type PinnedEntry,
+  type PinnedInfo,
   type PinnedSpot,
   type PinnedUrls,
 } from "@gogai/agent-core";
@@ -23,6 +25,7 @@ import {
  * - 上にあるものほど、紙面の上に出る（page-model.ts が、貼った順にセクションを並べる）。だから番号を出す。
  * - 枠に入れた札は、紙面で1つのセクションになる。枠は、まるごと1つの順位。
  * - 左の点々をつまんで、並べ替える。札は、枠の中へも外へも動かせる。点々にキーを合わせて、上下の矢印キーでも動く。
+ * - 1度読んだページの札には、サイトの名前と、読み方の印（フィード、窓が開く）を出す。足したばかりの札は、URL だけ。
  * - ここで触っても、まだ下書き。保存は、ダイアログの「保存して作り直す」がやる。
  *
  * 並べ替えの計算は、agent-core の pinned-entries.ts にある。ここは、つまんだ場所を「どのすき間か」に直して渡すだけ。
@@ -44,6 +47,12 @@ const siteHome = (url: string): string => {
 
 /** 札に出す字。https:// と、末尾の / は、読むのに要らない。 */
 const shortUrl = (url: string): string => url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+
+/** 読み方の印。字と、指を置いたときの説明。 */
+const KINDS = {
+  feed: { label: "フィード", hint: "窓を開かずに、直接読む" },
+  page: { label: "窓が開く", hint: "読んでいる間（15秒ほど）、このページの窓が前に出る" },
+} as const;
 
 const classes = (...names: Array<string | false>) => names.filter(Boolean).join(" ");
 
@@ -70,12 +79,15 @@ function Cross() {
 
 export function PinnedList({
   entries,
+  info,
   blockedSites,
   onChange,
   iconFor,
 }: {
   /** いまの一覧。上から順に、札か枠。 */
   entries: PinnedEntry[];
+  /** 前に作ったときに分かった、名前と読み方。まだ読んでいないページの分は、無い。 */
+  info: PinnedInfo;
   /** いま書いてある「読まないサイト」。入っているページの札は、「読まない」と出す。 */
   blockedSites: string[];
   onChange: (next: PinnedEntry[]) => void;
@@ -236,6 +248,8 @@ export function PinnedList({
     const label = shortUrl(url);
     // 貼ったあとで「読まないサイト」に入れたページは、札を残したまま、読まないと出す。
     const problem = parsePinnedUrls([url], blockedSites).rejected[0]?.reason;
+    // 名前と読み方は、1度読むまで分からない。分かっていなければ、今までどおり URL だけを出す。
+    const known = pinnedInfoFor(info, url);
     return (
       <li
         key={key}
@@ -253,11 +267,18 @@ export function PinnedList({
         <span className="pin-num">{number}</span>
         <img className="pin-icon" src={iconFor(siteHome(url))} alt="" />
         <span className="pin-body">
-          <span className="pin-url" title={url}>
+          {known && <span className="pin-name">{known.name}</span>}
+          <span className={known ? "pin-url sub" : "pin-url"} title={url}>
             {label}
           </span>
           {problem && <span className="pin-problem">{problem}。読まない。</span>}
         </span>
+        {/* 読まないページに「窓が開く」と出すと、うそになる。読むページにだけ出す。 */}
+        {known && !problem && (
+          <span className={`pin-kind ${known.kind}`} title={KINDS[known.kind].hint}>
+            {KINDS[known.kind].label}
+          </span>
+        )}
         <button
           type="button"
           className="pin-remove"
@@ -398,6 +419,9 @@ export function PinnedList({
           ふつうのページ（SNS のリストなど）は、ログインしないと見えないものも読める。
           その代わり、読んでいる間（1ページ15秒ほど）、そのページの窓が前に出て、キー入力もそちらに向く。毎朝の自動作成でも出る。
           ふつうのページを書いた分だけ、履歴から選ぶページが減る（合わせて{MAX_PAGES_PER_CALL}ページまで）。
+        </p>
+        <p>
+          札の名前と、「フィード」「窓が開く」の印は、1度作ったあとに出る。足したばかりの札は、URL だけ。
         </p>
         <p>
           枠は、URL の単位でまとめる。記事の話題では分けない。枠に出る記事は、ふつうのセクションと同じ決まりで選ぶ（新しい記事が先）。

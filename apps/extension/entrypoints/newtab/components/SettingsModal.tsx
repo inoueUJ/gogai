@@ -6,6 +6,7 @@ import {
   toPinnedEntries,
   type HomepageModel,
   type PinnedGroup,
+  type PinnedInfo,
 } from "@gogai/agent-core";
 import { looksLikeApiKey, maskApiKey } from "@/lib/api-key";
 import { faviconUrl } from "@/lib/favicon";
@@ -26,6 +27,7 @@ export function SettingsModal({
   blockedSites,
   pinnedUrls,
   pinnedGroups,
+  pinnedInfo,
   apiKey,
   onReplaceKey,
   model,
@@ -40,6 +42,8 @@ export function SettingsModal({
   pinnedUrls: string[];
   /** 枠。必ず読むページのいくつかを、名前を付けてまとめたもの。紙面で1つのセクションになる。 */
   pinnedGroups: PinnedGroup[];
+  /** 必ず読むページの、名前と読み方。前に作ったときに分かったこと。まだ読んでいないページの分は、無い。 */
+  pinnedInfo: PinnedInfo;
   apiKey: string;
   /** キーは、ほかの設定と別に、その場で入れ替える。キーを変えるだけで作り直し（料金）にならないように。 */
   onReplaceKey: (key: string) => Promise<ReplaceKeyResult>;
@@ -90,7 +94,13 @@ export function SettingsModal({
     >
       <div style={{ backgroundColor: "white", borderRadius: 8, padding: 24, width: "90%", maxWidth: 600, maxHeight: "90vh", overflowY: "auto" }}>
         <h2 style={{ marginTop: 0, color: "#333" }}>設定</h2>
-        <PinnedList entries={pinnedDraft} blockedSites={blockedList} onChange={setPinnedDraft} iconFor={faviconUrl} />
+        <PinnedList
+          entries={pinnedDraft}
+          info={pinnedInfo}
+          blockedSites={blockedList}
+          onChange={setPinnedDraft}
+          iconFor={faviconUrl}
+        />
         <label style={{ display: "block", marginTop: 16, color: "#333", fontSize: 14 }}>
           エージェントが決して読まないサイト
           <textarea

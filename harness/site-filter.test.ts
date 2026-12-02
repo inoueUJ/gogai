@@ -51,11 +51,13 @@ interface RunToolsOptions {
   script?: { history: any[]; live: any[] };
   /** エージェントが作業場に書いた紙面のデータ。 */
   deliverable?: string;
+  /** 保存場所に、前に作ったときの「必ず読むページの名前と読み方」が残っている。 */
+  pinnedInfo?: unknown;
 }
 
 /** ネットワークもブラウザも使わずに、流れから届いた道具の依頼と、記録から読み直した依頼の両方を動かす。 */
 async function runTools(opts: RunToolsOptions = {}) {
-  const { urls = [], blockedSites, resume = false, afterHistory, scrape, pinnedUrls, feeds, memo, script, deliverable = '{"items":[]}' } = opts;
+  const { urls = [], blockedSites, resume = false, afterHistory, scrape, pinnedUrls, feeds, memo, script, deliverable = '{"items":[]}', pinnedInfo } = opts;
   const results: any[] = [];
   const uploads: string[] = [];
   const calls: string[][] = [];
@@ -101,9 +103,11 @@ async function runTools(opts: RunToolsOptions = {}) {
       delete: async () => {},
     },
   } } as unknown as Anthropic;
+  /** 保存したもの。鍵ごとに、最後に書いた値。 */
+  const saved: Record<string, unknown> = {};
   const store: KVStore = {
-    get: async <T>(key: string) => (key === "uploadedFileIds" ? [] : key === "buildMemo" && memo ? memo : "cached") as T,
-    set: async () => {}, remove: async () => {},
+    get: async <T>(key: string) => (key === "uploadedFileIds" ? [] : key === "buildMemo" && memo ? memo : key === "pinnedInfo" && pinnedInfo ? pinnedInfo : "cached") as T,
+    set: async (key, value) => { saved[key] = value; }, remove: async () => {},
   };
   const bridge: BrowserBridge = {
     getHistory: async () => ({ sites: fixtureHistory(), totalSitesSeen: fixtureHistory().length }),
@@ -115,7 +119,7 @@ async function runTools(opts: RunToolsOptions = {}) {
   };
   const now = new Date("2026-11-23T00:00:00Z");
   const { page } = await runHomepageBuild({ client, store, bridge, blockedSites, pinnedUrls, now, resumeSessionId: resume ? "session" : undefined, callbacks: { onLog: line => logs.push(line) } });
-  return { results, calls, logs, uploads, kickoffs, page, timeline, feedReads };
+  return { results, calls, logs, uploads, kickoffs, page, timeline, feedReads, saved };
 }
 
 test("filters history before capping and excludes blocked sites from the count", async () => {
@@ -321,6 +325,25 @@ test("a pinned feed is read and placed before the agent starts, listed in the ki
   expect(opened).toEqual([[LIST, "https://public.test"]]);
   expect(logs.some((line) => line.startsWith(`mounted ${FEED} -> /mnt/session/uploads/feeds/`) && line.endsWith(", feed, 3 items)"))).toBe(true);
   expect(logs).toContain("feeds: 1 placed before the agent starts, 1 pinned page(s) left for the browser");
+});
+
+test("when the build ends, it remembers the name and the kind of each pinned page, for the settings", async () => {
+  const gone = "https://gone.test/feed";
+  const { saved } = await runTools({
+    urls: ["https://public.test"],
+    blockedSites: [],
+    scrape: loadsAll([]),
+    pinnedUrls: [FEED, LIST],
+    feeds: feedsOnly,
+    deliverable: JSON.stringify({ names: { "x.test": "リストの名前" }, items: [] }),
+    // 前に覚えたもの。もう貼っていないページの分は、忘れる。
+    pinnedInfo: { [gone]: { name: "消したページ", kind: "feed" } },
+  });
+  expect(saved.pinnedInfo).toEqual({
+    // AI が名前を付けなかったサイトは、フィードの題名。
+    [FEED]: { name: "フィードの名前", kind: "feed" },
+    [LIST]: { name: "リストの名前", kind: "page" },
+  });
 });
 
 test(`feeds do not take the ${MAX_PAGES_PER_CALL} pages the agent opens`, async () => {

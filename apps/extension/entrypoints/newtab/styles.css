@@ -542,6 +542,31 @@ body {
 .pin-url {
   overflow-wrap: anywhere;
 }
+/* 1度読んだページ。名前を上に、URL を小さく下に出す。 */
+.pin-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.pin-url.sub {
+  color: #666;
+  font-size: 12px;
+  line-height: 17px;
+}
+/* 読み方の印。色だけに頼らず、字で言う。窓が前に出る方は、気づけるように線を濃くする。 */
+.pin-kind {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid #c4c4c4;
+  border-radius: 4px;
+  color: #666;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.pin-kind.page {
+  border-color: #8a5a00;
+  color: #8a5a00;
+}
 .pin-problem {
   color: #c0392b;
   font-size: 12px;

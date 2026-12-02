@@ -32,6 +32,8 @@ export const STORAGE_KEYS = {
   buildMemo: "buildMemo",
   /** 前の日までに載せた記事。毎日同じ記事が上に来ないように（page-model.ts）。 */
   shownHistory: "shownHistory",
+  /** 必ず読むページの、名前と読み方。前に作ったときに分かったこと。設定の札に出す（pinned-info.ts）。 */
+  pinnedInfo: "pinnedInfo",
 } as const;
 
 const ENVIRONMENT_NAME = "gogai-builder-env";

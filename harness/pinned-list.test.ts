@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MAX_PINNED_URLS, type PinnedEntry } from "@gogai/agent-core";
+import { MAX_PINNED_URLS, type PinnedEntry, type PinnedInfo } from "@gogai/agent-core";
 import { PinnedList } from "../apps/extension/entrypoints/newtab/components/PinnedList";
 
 const url = (value: string): PinnedEntry => ({ kind: "url", url: value });
-const draw = (entries: PinnedEntry[], blockedSites: string[] = []) =>
+const draw = (entries: PinnedEntry[], blockedSites: string[] = [], info: PinnedInfo = {}) =>
   renderToStaticMarkup(
-    createElement(PinnedList, { entries, blockedSites, onChange: () => {}, iconFor: (page: string) => `icon:${page}` }),
+    createElement(PinnedList, { entries, info, blockedSites, onChange: () => {}, iconFor: (page: string) => `icon:${page}` }),
   );
 
 describe("PinnedList", () => {
@@ -99,5 +99,59 @@ describe("PinnedList with groups", () => {
 
   test("the count is of pages, not of rows and groups", () => {
     expect(html).toContain(`4 / ${MAX_PINNED_URLS}`);
+  });
+});
+
+describe("PinnedList with what the last build learned", () => {
+  const entries: PinnedEntry[] = [
+    url("https://blog.test/feed"),
+    url("https://social.test/lists/1/"),
+    url("https://new.test/"),
+    url("https://mail.test/inbox"),
+    { kind: "group", id: "g0", name: "枠", urls: ["https://dev.test/feed"] },
+  ];
+  // 鍵は、比べるための形にそろえた URL（末尾の / は無い）。
+  const info: PinnedInfo = {
+    "https://blog.test/feed": { name: "ブログ", kind: "feed" },
+    "https://social.test/lists/1": { name: "ソーシャル", kind: "page" },
+    "https://mail.test/inbox": { name: "メール", kind: "page" },
+    "https://dev.test/feed": { name: "開発のブログ", kind: "feed" },
+  };
+  const html = draw(entries, ["mail.test"], info);
+  /** その URL の札1枚分。 */
+  const rowOf = (label: string) => html.split('<li class="pin-row"').find((row) => row.includes(`>${label}</span>`)) ?? "";
+
+  test("a page that was read shows its name above the URL, and how it is read", () => {
+    const feed = rowOf("blog.test/feed");
+    expect(feed).toContain('<span class="pin-name">ブログ</span><span class="pin-url sub" title="https://blog.test/feed">blog.test/feed</span>');
+    expect(feed).toContain('class="pin-kind feed"');
+    expect(feed).toContain(">フィード</span>");
+  });
+
+  test("a page that opens a window says so, whatever the spelling of its URL", () => {
+    const page = rowOf("social.test/lists/1");
+    expect(page).toContain('<span class="pin-name">ソーシャル</span>');
+    expect(page).toContain('class="pin-kind page"');
+    expect(page).toContain(">窓が開く</span>");
+  });
+
+  test("a page not read yet shows only its URL, as before", () => {
+    const fresh = rowOf("new.test");
+    expect(fresh).toContain('<span class="pin-url" title="https://new.test/">new.test</span>');
+    expect(fresh).not.toContain("pin-name");
+    expect(fresh).not.toContain("pin-kind");
+  });
+
+  test("a page that will not be read keeps its name, but does not claim a window will open", () => {
+    const blocked = rowOf("mail.test/inbox");
+    expect(blocked).toContain('<span class="pin-name">メール</span>');
+    expect(blocked).toContain("読まない。");
+    expect(blocked).not.toContain("pin-kind");
+  });
+
+  test("rows inside a group show the same", () => {
+    const inside = rowOf("dev.test/feed");
+    expect(inside).toContain('<span class="pin-name">開発のブログ</span>');
+    expect(inside).toContain('class="pin-kind feed"');
   });
 });

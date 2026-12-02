@@ -6,12 +6,13 @@ import {
   type HomepageModel,
   type PageModel,
   type PinnedGroup,
+  type PinnedInfo,
 } from '@gogai/agent-core';
 
 import { describeBuiltAt } from '@/lib/built-at';
 import { faviconUrl } from '@/lib/favicon';
 import { BUILD_STEPS, type ReplaceKeyRequest, type ReplaceKeyResult } from '@/lib/protocol';
-import { KEYS, extensionStore, loadHomepage, loadSettings, saveSetting } from '@/lib/storage';
+import { KEYS, extensionStore, loadHomepage, loadPinnedInfo, loadSettings, saveSetting } from '@/lib/storage';
 
 import { ApiKeySetup } from './components/ApiKeySetup';
 import { BuildProgress } from './components/BuildProgress';
@@ -26,6 +27,8 @@ function App() {
   const [blockedSites, setBlockedSites] = useState<string[]>(DEFAULT_BLOCKED_SITES);
   const [pinnedUrls, setPinnedUrls] = useState<string[]>([]);
   const [pinnedGroups, setPinnedGroups] = useState<PinnedGroup[]>([]);
+  /** 必ず読むページの、名前と読み方。前に作ったときに分かったこと。設定の札に出す。 */
+  const [pinnedInfo, setPinnedInfo] = useState<PinnedInfo>({});
   const [model, setModel] = useState<HomepageModel>(DEFAULT_MODEL);
   const [autoRebuild, setAutoRebuild] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
@@ -44,6 +47,8 @@ function App() {
   const { state, build, cancel } = useHomepageBuild((next) => {
     setPage(next);
     setBuiltAt(new Date().toISOString());
+    // 作り終わると、必ず読むページの名前と読み方が、新しく分かっている。読み直す。読めなくても、紙面は出す。
+    loadPinnedInfo().then(setPinnedInfo, () => {});
   });
 
   // 作り終わったら、ページの表示に戻る。
@@ -56,15 +61,17 @@ function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [settings, homepage, activeSession] = await Promise.all([
+        const [settings, homepage, activeSession, info] = await Promise.all([
           loadSettings(),
           loadHomepage(),
           extensionStore.get<string>(KEYS.activeSessionId),
+          loadPinnedInfo(),
         ]);
         setApiKey(settings.apiKey);
         setBlockedSites(settings.blockedSites);
         setPinnedUrls(settings.pinnedUrls);
         setPinnedGroups(settings.pinnedGroups);
+        setPinnedInfo(info);
         setModel(settings.model);
         setAutoRebuild(settings.autoRebuild);
         setResumable(activeSession ?? null);
@@ -144,6 +151,7 @@ function App() {
       blockedSites={blockedSites}
       pinnedUrls={pinnedUrls}
       pinnedGroups={pinnedGroups}
+      pinnedInfo={pinnedInfo}
       apiKey={apiKey}
       onReplaceKey={replaceKey}
       model={model}

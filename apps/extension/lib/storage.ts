@@ -3,10 +3,12 @@ import {
   DEFAULT_MODEL,
   MODEL_CHOICES,
   STORAGE_KEYS as AGENT_KEYS,
+  readPinnedInfo,
   type HomepageModel,
   type KVStore,
   type PageModel,
   type PinnedGroup,
+  type PinnedInfo,
 } from '@gogai/agent-core';
 
 /**
@@ -16,7 +18,7 @@ import {
  * 自分で動かす道具ならこれでよい。配るならだめ。
  */
 export const KEYS = {
-  // agent-core が覚えるもの（キー、エージェントと環境の ID、動いているセッション、送ったファイル、載せた記事）
+  // agent-core が覚えるもの（キー、エージェントと環境の ID、動いているセッション、送ったファイル、載せた記事、必ず読むページの名前）
   ...AGENT_KEYS,
   homepage: 'homepageData',
   blockedSites: 'blockedSites',
@@ -118,6 +120,14 @@ export async function saveSetting<
 export async function loadHomepage(): Promise<Homepage | undefined> {
   const saved = await extensionStore.get<Partial<Homepage>>(KEYS.homepage);
   return saved?.page?.version === 2 && typeof saved.timestamp === 'string' ? (saved as Homepage) : undefined;
+}
+
+/**
+ * 必ず読むページの、名前と読み方。前に作ったときに分かったこと。書くのは agent-core（作り終わり）、ここは読むだけ。
+ * 1度も作っていなければ、空。
+ */
+export async function loadPinnedInfo(): Promise<PinnedInfo> {
+  return readPinnedInfo(await extensionStore.get<unknown>(KEYS.pinnedInfo));
 }
 
 export async function saveHomepage(page: PageModel): Promise<void> {
