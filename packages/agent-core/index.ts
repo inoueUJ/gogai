@@ -7,3 +7,4 @@ export * from './setup';
 export * from './orchestrator';
 export * from './site-filter';
 export * from './pinned';
+export * from './pinned-entries';

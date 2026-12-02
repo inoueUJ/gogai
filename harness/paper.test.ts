@@ -63,3 +63,38 @@ describe("Paper", () => {
     expect(html).not.toContain("ひみつの答え");
   });
 });
+
+describe("Paper with a group", () => {
+  /** 枠のセクション。2つのサイトの記事が、1つのセクションに混ざっている。 */
+  const grouped: PageModel = {
+    ...PAGE,
+    top: [],
+    quiz: [],
+    sections: [
+      {
+        site: "group:0",
+        name: "まとめ",
+        sites: ["feed.test", "social.test"],
+        items: [
+          { url: "https://feed.test/z1", headline: "フィードの記事", site: "feed.test", siteName: "フィード", fresh: true },
+          { url: "https://social.test/p/1", headline: "投稿1", who: "Aさん", site: "social.test", siteName: "ソーシャル", fresh: true },
+        ],
+      },
+      PAGE.sections[1]!,
+    ],
+  };
+  const groupHtml = renderToStaticMarkup(createElement(Paper, { page: grouped, iconFor: (url: string) => `icon:${url}` }));
+
+  test("the heading of a group shows the icons of its sites, then its name", () => {
+    expect(groupHtml).toContain(
+      '<h3><span class="source-icons"><img class="source-icon" src="icon:https://feed.test/" alt=""/><img class="source-icon" src="icon:https://social.test/" alt=""/></span>まとめ</h3>',
+    );
+  });
+
+  test("inside a group each article says which site it came from; in a site's own section it does not", () => {
+    const [group, own] = groupHtml.split("</section>");
+    expect(group).toContain('<div class="entry-meta">フィード</div>');
+    expect(group).toContain('<div class="entry-meta">ソーシャル ・ Aさん</div>');
+    expect(own).toContain('<div class="entry-meta">Aさん</div>');
+  });
+});

@@ -16,6 +16,16 @@ import { isAllowedUrl, isBlocked } from './site-filter';
  */
 export const MAX_PINNED_URLS = 16;
 
+/**
+ * 枠。使う人が、必ず読むページのいくつかを、名前を付けてまとめたもの。紙面で1つのセクションになる。
+ * まとめるのは URL の単位。記事の話題では分けない。
+ */
+export interface PinnedGroup {
+  name: string;
+  /** 枠に入れたページ。必ず読むページ（pinnedUrls）に入っているもの。 */
+  urls: string[];
+}
+
 export interface PinnedUrls {
   /** 読むページ。書かれた順。 */
   urls: string[];

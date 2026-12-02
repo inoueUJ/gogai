@@ -1,5 +1,12 @@
 import { useState } from "react";
-import { MODEL_CHOICES, normalizeBlockList, type HomepageModel } from "@gogai/agent-core";
+import {
+  MODEL_CHOICES,
+  fromPinnedEntries,
+  normalizeBlockList,
+  toPinnedEntries,
+  type HomepageModel,
+  type PinnedGroup,
+} from "@gogai/agent-core";
 import { looksLikeApiKey, maskApiKey } from "@/lib/api-key";
 import { faviconUrl } from "@/lib/favicon";
 import type { ReplaceKeyResult } from "@/lib/protocol";
@@ -18,6 +25,7 @@ function describeReplaced(result: ReplaceKeyResult): string {
 export function SettingsModal({
   blockedSites,
   pinnedUrls,
+  pinnedGroups,
   apiKey,
   onReplaceKey,
   model,
@@ -30,6 +38,8 @@ export function SettingsModal({
   blockedSites: string[];
   /** 必ず読むページ。履歴からは出てこない「誰を読むか」を、URL で渡す。ページでもフィードでもよい。 */
   pinnedUrls: string[];
+  /** 枠。必ず読むページのいくつかを、名前を付けてまとめたもの。紙面で1つのセクションになる。 */
+  pinnedGroups: PinnedGroup[];
   apiKey: string;
   /** キーは、ほかの設定と別に、その場で入れ替える。キーを変えるだけで作り直し（料金）にならないように。 */
   onReplaceKey: (key: string) => Promise<ReplaceKeyResult>;
@@ -38,13 +48,18 @@ export function SettingsModal({
   autoRebuild: boolean;
   onToggleAutoRebuild: (next: boolean) => void;
   onClose: () => void;
-  onSave: (blockedSites: string[], pinnedUrls: string[]) => void;
+  onSave: (blockedSites: string[], pinnedUrls: string[], pinnedGroups: PinnedGroup[]) => void;
 }) {
   const [blockedDraft, setBlockedDraft] = useState(blockedSites.join("\n"));
-  // 必ず読むページの一覧は、札で触る（PinnedList）。ここで持つのは下書きで、保存するまで元の設定は変わらない。
-  const [pinnedDraft, setPinnedDraft] = useState(pinnedUrls);
+  // 必ず読むページの一覧は、札と枠で触る（PinnedList）。ここで持つのは下書きで、保存するまで元の設定は変わらない。
+  // 保存の形（URL の並びと、枠）と、触る形（上から順に、札か枠）は別。開くときと保存するときに、行き来する。
+  const [pinnedDraft, setPinnedDraft] = useState(() => toPinnedEntries(pinnedUrls, pinnedGroups));
   // 「読まないサイト」は、いま書いてある方で確かめる。入っているページの札は、その場で「読まない」と出る。
   const blockedList = normalizeBlockList(blockedDraft.split("\n"));
+  const savePinned = () => {
+    const { urls, groups } = fromPinnedEntries(pinnedDraft);
+    onSave(blockedList, urls, groups);
+  };
   const [keyDraft, setKeyDraft] = useState("");
   const [replacing, setReplacing] = useState(false);
   const [keyResult, setKeyResult] = useState<ReplaceKeyResult | null>(null);
@@ -75,7 +90,7 @@ export function SettingsModal({
     >
       <div style={{ backgroundColor: "white", borderRadius: 8, padding: 24, width: "90%", maxWidth: 600, maxHeight: "90vh", overflowY: "auto" }}>
         <h2 style={{ marginTop: 0, color: "#333" }}>設定</h2>
-        <PinnedList urls={pinnedDraft} blockedSites={blockedList} onChange={setPinnedDraft} iconFor={faviconUrl} />
+        <PinnedList entries={pinnedDraft} blockedSites={blockedList} onChange={setPinnedDraft} iconFor={faviconUrl} />
         <label style={{ display: "block", marginTop: 16, color: "#333", fontSize: 14 }}>
           エージェントが決して読まないサイト
           <textarea
@@ -167,7 +182,7 @@ export function SettingsModal({
           >
             やめる
           </button>
-          <button onClick={() => onSave(blockedList, pinnedDraft)} style={btn}>
+          <button onClick={savePinned} style={btn}>
             保存して作り直す
           </button>
         </div>

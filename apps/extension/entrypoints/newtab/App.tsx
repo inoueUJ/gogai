@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import { DEFAULT_BLOCKED_SITES, DEFAULT_MODEL, type HomepageModel, type PageModel } from '@gogai/agent-core';
+import {
+  DEFAULT_BLOCKED_SITES,
+  DEFAULT_MODEL,
+  type HomepageModel,
+  type PageModel,
+  type PinnedGroup,
+} from '@gogai/agent-core';
 
 import { describeBuiltAt } from '@/lib/built-at';
 import { faviconUrl } from '@/lib/favicon';
@@ -19,6 +25,7 @@ function App() {
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [blockedSites, setBlockedSites] = useState<string[]>(DEFAULT_BLOCKED_SITES);
   const [pinnedUrls, setPinnedUrls] = useState<string[]>([]);
+  const [pinnedGroups, setPinnedGroups] = useState<PinnedGroup[]>([]);
   const [model, setModel] = useState<HomepageModel>(DEFAULT_MODEL);
   const [autoRebuild, setAutoRebuild] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
@@ -57,6 +64,7 @@ function App() {
         setApiKey(settings.apiKey);
         setBlockedSites(settings.blockedSites);
         setPinnedUrls(settings.pinnedUrls);
+        setPinnedGroups(settings.pinnedGroups);
         setModel(settings.model);
         setAutoRebuild(settings.autoRebuild);
         setResumable(activeSession ?? null);
@@ -91,12 +99,17 @@ function App() {
     }
   }, []);
 
-  // 読まないサイトと、必ず読むページは、ページの中身を決める。だから保存したら、すぐ作り直す。
+  // 読まないサイトと、必ず読むページ（と、その枠）は、ページの中身を決める。だから保存したら、すぐ作り直す。
   const saveSources = useCallback(
-    async (sites: string[], pages: string[]) => {
-      await Promise.all([saveSetting('blockedSites', sites), saveSetting('pinnedUrls', pages)]);
+    async (sites: string[], pages: string[], groups: PinnedGroup[]) => {
+      await Promise.all([
+        saveSetting('blockedSites', sites),
+        saveSetting('pinnedUrls', pages),
+        saveSetting('pinnedGroups', groups),
+      ]);
       setBlockedSites(sites);
       setPinnedUrls(pages);
+      setPinnedGroups(groups);
       setShowSettings(false);
       setPage(null);
       build();
@@ -130,6 +143,7 @@ function App() {
     <SettingsModal
       blockedSites={blockedSites}
       pinnedUrls={pinnedUrls}
+      pinnedGroups={pinnedGroups}
       apiKey={apiKey}
       onReplaceKey={replaceKey}
       model={model}

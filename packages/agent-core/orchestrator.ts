@@ -10,7 +10,7 @@ import {
   type AgentPage,
   type PageSource,
 } from './page-model';
-import { canonicalUrl, parsePinnedUrls } from './pinned';
+import { canonicalUrl, parsePinnedUrls, type PinnedGroup } from './pinned';
 import { BLOCKED_REASON, OUTPUT_PATH, buildKickoffMessage } from './prompt';
 import { DEFAULTS, MAX_PAGES_PER_CALL } from './schemas';
 import {
@@ -99,6 +99,8 @@ export interface RunOptions {
    * 「読まないサイト」に入っているものは読まない。一覧が勝つ。
    */
   pinnedUrls?: string[];
+  /** 枠（設定で、必ず読むページをまとめたもの）。AI には伝えない。紙面を組み立てるときにだけ使う。 */
+  pinnedGroups?: PinnedGroup[];
   model?: HomepageModel;
   callbacks?: RunCallbacks;
   /** 途中でやめるための合図。 */
@@ -405,6 +407,7 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
       agent: delivered.page,
       sources: memo.sources,
       pinned,
+      groups: opts.pinnedGroups,
       historyOrder: memo.history,
       previous: shownDaysAgo(shown, now),
       now,

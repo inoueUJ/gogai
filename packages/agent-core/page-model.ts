@@ -1,3 +1,4 @@
+import { canonicalUrl, type PinnedGroup } from './pinned';
 import type { CatalogItem } from './types';
 
 /**
@@ -126,6 +127,9 @@ export interface PageSource {
   items: CatalogItem[];
 }
 
+/** 枠のセクションの鍵の頭。ホスト名には「:」が入らないので、サイトの鍵と重ならない。 */
+const GROUP_KEY = 'group:';
+
 /** www. を取ったホスト名。URL でなければ空。 */
 export function siteOf(url: string): string {
   try {
@@ -183,9 +187,12 @@ export interface PageEntry {
 }
 
 export interface PageSection {
+  /** セクションを見分ける鍵。サイトごとのセクションは、www. を取ったホスト名。枠のセクションは「group:番号」。 */
   site: string;
   name: string;
   items: PageEntry[];
+  /** 枠のセクションのときだけ。載せた記事が来たサイト（載せた順）。見出しに、アイコンを並べる。 */
+  sites?: string[];
 }
 
 export interface QuizEntry {
@@ -210,6 +217,8 @@ export interface BuildPageInput {
   sources: PageSource[];
   /** 必ず読むページ。貼った順。 */
   pinned: string[];
+  /** 枠。入っているページの記事は、サイトごとではなく、枠ごとの1つのセクションにまとめる。 */
+  groups?: PinnedGroup[];
   /** 履歴のサイト。よく見る順。 */
   historyOrder: string[];
   /** 前の日までに載せた記事（urlKey の形）と、初めて載せてから何日たったか（shownDaysAgo）。 */
@@ -221,7 +230,10 @@ export interface BuildPageInput {
  * AI の判断と、号外が読んだ事実から、紙面を組み立てる。捨てた記事は、理由と一緒に返す。
  *
  * - セクションはサイトごと。並びは、貼ったサイト（貼った順）、履歴のサイト（よく見る順）、そのほか（読んだ順）。
- * - 同じ記事が2つのサイトのページにあれば、両方のセクションに出す。
+ * - 枠に入れたページの記事は、枠ごとの1つのセクションにまとめる。枠の場所は、中の最初のページを貼った場所。
+ *   まとめるのは、読んだページの単位。同じサイトでも、枠に入れていないページの記事は、サイトのセクションに出る。
+ *   記事の選び方（新しい記事が先、MAX_ITEMS_PER_SECTION 件まで）は、サイトのセクションと同じ。
+ * - 同じ記事が2つのセクションのページにあれば、両方のセクションに出す。
  * - セクションの中は、新しい記事が先（AI の順）、そのあとに日付の無い記事と前に載せた記事（AI の順）。MAX_ITEMS_PER_SECTION 件まで。
  * - 日付が確かめられて、FRESH_DAYS 日より古いものは載せない。
  * - 前に載せた記事は、初めて載せた日から FRESH_DAYS 日たったら載せない。日付の無い記事も、これで消える。
@@ -234,14 +246,30 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
   const { agent, sources, now } = input;
   const dropped: string[] = [];
 
-  // 読んだ記事を、urlKey で引けるようにする。同じ記事がいくつかのページにあれば、全部覚える。
+  // 枠に入れたページは、頼んだ URL で見分ける。転送されて別のサイトに着いても、貼った URL の枠に入る。
+  const groups = input.groups ?? [];
+  const groupOfUrl = new Map<string, number>();
+  groups.forEach((group, gi) => {
+    for (const url of group.urls) {
+      const key = canonicalUrl(url);
+      if (!groupOfUrl.has(key)) groupOfUrl.set(key, gi);
+    }
+  });
+  const groupKey = (gi: number) => `${GROUP_KEY}${gi}`;
+  /** そのページの記事が入るセクション。枠に入れたページなら枠、そうでなければサイト。 */
+  const sectionOf = (source: PageSource): string => {
+    const gi = groupOfUrl.get(canonicalUrl(source.url));
+    return gi === undefined ? source.site : groupKey(gi);
+  };
+
+  // 読んだ記事を、urlKey で引けるようにする。同じ記事がいくつかのページにあれば、セクションごとに1つ覚える。
   const found = new Map<string, Array<{ source: PageSource; item: CatalogItem }>>();
   for (const source of sources) {
     for (const item of source.items) {
       const key = urlKey(item.url);
       if (!key) continue;
       const list = found.get(key) ?? [];
-      if (!list.some((hit) => hit.source.site === source.site)) list.push({ source, item });
+      if (!list.some((hit) => sectionOf(hit.source) === sectionOf(source))) list.push({ source, item });
       found.set(key, list);
     }
   }
@@ -251,7 +279,7 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
     sources.find((s) => s.site === site && s.kind === 'feed')?.title ||
     site;
 
-  const bySite = new Map<string, { fresh: PageEntry[]; rest: PageEntry[] }>();
+  const bySection = new Map<string, { fresh: PageEntry[]; rest: PageEntry[] }>();
   const quizFor = new Map<string, AgentItem['quiz']>();
   const seen = new Set<string>();
   const freshInOrder: PageEntry[] = [];
@@ -295,9 +323,10 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
         siteName: nameOf(source.site),
         fresh,
       };
-      const bucket = bySite.get(source.site) ?? { fresh: [], rest: [] };
+      const section = sectionOf(source);
+      const bucket = bySection.get(section) ?? { fresh: [], rest: [] };
       (fresh ? bucket.fresh : bucket.rest).push(entry);
-      bySite.set(source.site, bucket);
+      bySection.set(section, bucket);
       first ??= entry;
     }
     if (fresh && first) freshInOrder.push(first);
@@ -305,7 +334,17 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
 
   // セクションの並び。
   const rank = (list: string[]) => new Map(list.map((site, i) => [site, i] as const));
-  const pinnedRank = rank([...new Set(input.pinned.map(siteOf).filter(Boolean))]);
+  // 貼ったページは、枠に入っていれば枠の場所、そうでなければサイトの場所を取る。
+  const pinnedRank = rank([
+    ...new Set(
+      input.pinned
+        .map((url) => {
+          const gi = groupOfUrl.get(canonicalUrl(url));
+          return gi === undefined ? siteOf(url) : groupKey(gi);
+        })
+        .filter(Boolean),
+    ),
+  ]);
   const historyRank = rank(input.historyOrder.map((d) => d.toLowerCase().replace(/^www\./, '')));
   const readRank = rank([...new Set(sources.map((s) => s.site))]);
   const order = (site: string): [number, number] =>
@@ -315,12 +354,13 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
         ? [1, historyRank.get(site)!]
         : [2, readRank.get(site) ?? Number.MAX_SAFE_INTEGER];
 
-  const sections: PageSection[] = [...bySite.entries()]
-    .map(([site, bucket]) => ({
-      site,
-      name: nameOf(site),
-      items: [...bucket.fresh, ...bucket.rest].slice(0, MAX_ITEMS_PER_SECTION),
-    }))
+  const sections: PageSection[] = [...bySection.entries()]
+    .map(([key, bucket]) => {
+      const items = [...bucket.fresh, ...bucket.rest].slice(0, MAX_ITEMS_PER_SECTION);
+      const group = key.startsWith(GROUP_KEY) ? groups[Number(key.slice(GROUP_KEY.length))] : undefined;
+      if (!group) return { site: key, name: nameOf(key), items };
+      return { site: key, name: text(group.name, MAX_NAME) || key, items, sites: [...new Set(items.map((e) => e.site))] };
+    })
     .sort((a, b) => {
       const [ga, ia] = order(a.site);
       const [gb, ib] = order(b.site);
@@ -336,7 +376,8 @@ export function buildPageModel(input: BuildPageInput): { page: PageModel; droppe
   for (const section of sections) {
     const head = section.items[0];
     const q = head?.fresh ? quizFor.get(urlKey(head.url)!) : undefined;
-    if (head && q) quiz.push({ url: head.url, site: section.site, siteName: section.name, ...q });
+    // アイコンを借りる先は、記事のサイト。枠のセクションには、サイトが1つではないため。
+    if (head && q) quiz.push({ url: head.url, site: head.site, siteName: section.name, ...q });
   }
 
   return { page: { version: 2, builtAt: now.toISOString(), top, sections, quiz }, dropped, repeated };

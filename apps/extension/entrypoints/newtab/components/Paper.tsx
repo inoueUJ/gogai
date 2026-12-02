@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { PageEntry, PageModel, QuizEntry } from "@gogai/agent-core";
 
 /**
- * 紙面を描く。決めた形（docs/page-design.md）のとおりに、上から「今日の3本」、サイトごとのセクション、クイズ。
+ * 紙面を描く。決めた形（docs/page-design.md）のとおりに、上から「今日の3本」、サイトごと（か、枠ごと）のセクション、クイズ。
  *
  * 描くのは、号外が組み立てて保存したデータだけ（agent-core の page-model.ts）。AI が書いたコードは動かさない。
  * だから表示用の sandbox が要らない。字は React が字として出すので、ページに仕込まれたタグも、ただの字になる。
@@ -41,7 +41,7 @@ function Thumb({ entry, iconFor }: { entry: PageEntry; iconFor: IconFor }) {
 }
 
 function Entry({ entry, iconFor, withSite }: { entry: PageEntry; iconFor: IconFor; withSite?: boolean }) {
-  // 出どころを示す小さな字。今日の3本では、どのサイトから来たか。投稿では、誰が言ったか。
+  // 出どころを示す小さな字。今日の3本と、枠のセクションでは、どのサイトから来たか。投稿では、誰が言ったか。
   const meta = [withSite ? entry.siteName : "", entry.who ?? ""].filter(Boolean).join(" ・ ");
   return (
     <li className="entry">
@@ -94,12 +94,22 @@ export function Paper({ page, iconFor }: { page: PageModel; iconFor: IconFor }) 
         {page.sections.map((section) => (
           <section key={section.site} className="paper-sec" aria-label={section.name}>
             <h3>
-              <img className="source-icon" src={iconFor(siteHome(section.site))} alt="" />
+              {section.sites ? (
+                // 枠のセクション。サイトが1つではないので、載せた記事のサイトのアイコンを並べる。
+                <span className="source-icons">
+                  {section.sites.map((site) => (
+                    <img key={site} className="source-icon" src={iconFor(siteHome(site))} alt="" />
+                  ))}
+                </span>
+              ) : (
+                <img className="source-icon" src={iconFor(siteHome(section.site))} alt="" />
+              )}
               {section.name}
             </h3>
             <ul>
               {section.items.map((entry) => (
-                <Entry key={entry.url} entry={entry} iconFor={iconFor} />
+                // 枠の中は、いくつかのサイトの記事が混ざる。どのサイトの記事かを、小さな字で出す。
+                <Entry key={entry.url} entry={entry} iconFor={iconFor} withSite={Boolean(section.sites)} />
               ))}
             </ul>
           </section>

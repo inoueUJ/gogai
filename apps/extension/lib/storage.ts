@@ -6,6 +6,7 @@ import {
   type HomepageModel,
   type KVStore,
   type PageModel,
+  type PinnedGroup,
 } from '@gogai/agent-core';
 
 /**
@@ -20,6 +21,7 @@ export const KEYS = {
   homepage: 'homepageData',
   blockedSites: 'blockedSites',
   pinnedUrls: 'pinnedUrls',
+  pinnedGroups: 'pinnedGroups',
   model: 'model',
   /** 作っている様子の写し。裏が眠っている間に開いたタブが、すぐに表示するため。間をあけて保存する。 */
   buildSnapshot: 'buildSnapshot',
@@ -43,6 +45,11 @@ export interface Settings {
    * フィードは窓を開かずに読み、それ以外は窓を前に出して読む（lib/read-pages.ts）。
    */
   pinnedUrls: string[];
+  /**
+   * 枠。必ず読むページのいくつかを、名前を付けてまとめたもの。紙面で1つのセクションになる。
+   * URL の並び（pinnedUrls）とは別に保存する。これが消えても、URL は残り、サイトごとのセクションに戻るだけ。
+   */
+  pinnedGroups: PinnedGroup[];
   model: HomepageModel;
   /** 何も保存されていなければ、有効。切りたい人が切る作り。 */
   autoRebuild: boolean;
@@ -62,11 +69,21 @@ export const extensionStore: KVStore = {
   },
 };
 
+/** 保存してあった枠。形が崩れているものは、無いものとして扱う。 */
+function readGroups(saved: unknown): PinnedGroup[] {
+  if (!Array.isArray(saved)) return [];
+  return saved.filter(
+    (g): g is PinnedGroup =>
+      Boolean(g) && typeof g.name === 'string' && Array.isArray(g.urls) && g.urls.every((u: unknown) => typeof u === 'string'),
+  );
+}
+
 export async function loadSettings(): Promise<Settings> {
   const s = await browser.storage.local.get([
     KEYS.apiKey,
     KEYS.blockedSites,
     KEYS.pinnedUrls,
+    KEYS.pinnedGroups,
     KEYS.model,
     KEYS.autoRebuild,
   ]);
@@ -75,6 +92,7 @@ export async function loadSettings(): Promise<Settings> {
     apiKey: (s[KEYS.apiKey] as string | undefined) ?? null,
     blockedSites: (s[KEYS.blockedSites] as string[] | undefined) ?? [...DEFAULT_BLOCKED_SITES],
     pinnedUrls: (s[KEYS.pinnedUrls] as string[] | undefined) ?? [],
+    pinnedGroups: readGroups(s[KEYS.pinnedGroups]),
     // 保存してあるモデルが、もう選べないものだったら、既定に戻す。
     model: MODEL_CHOICES.find((m) => m.id === model)?.id ?? DEFAULT_MODEL,
     autoRebuild: s[KEYS.autoRebuild] !== false,
@@ -86,6 +104,7 @@ export async function saveSetting<
     | 'apiKey'
     | 'blockedSites'
     | 'pinnedUrls'
+    | 'pinnedGroups'
     | 'model'
     | 'autoRebuild',
 >(key: K, value: Settings[K]): Promise<void> {

@@ -324,6 +324,16 @@ body {
   width: 20px;
   height: 20px;
 }
+/* 枠のセクションの見出し。中のサイトのアイコンを、少し小さく、詰めて並べる。 */
+.source-icons {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+.source-icons .source-icon {
+  width: 16px;
+  height: 16px;
+}
 
 /* 今日の3本：列をまたぐ帯。下に罫線。 */
 .paper-top {
@@ -409,6 +419,7 @@ body {
 /*
  * ---- 設定：必ず読むページの一覧（components/PinnedList.tsx） ----
  * 1つの URL が、1行の札。左から、つまむ点々、順番、サイトのアイコン、URL、消すボタン。
+ * 札は、名前を付けた枠にまとめられる。枠は、線で囲んだ箱。上に見出し（名前の欄）、中に札。
  *
  * 色は、tokens.css の変数を使わず、設定ダイアログと同じ決め打ちの色にする。
  * ダイアログは、暗い画面のときも白い。変数を使うと、白い地に白い字になる。
@@ -457,7 +468,8 @@ body {
   gap: 10px;
   padding: 4px 8px 4px 4px;
 }
-.pin-row + .pin-row {
+.pin-row + .pin-row,
+.pin-group + .pin-row {
   border-top: 1px solid #eee;
 }
 .pin-row.dragging {
@@ -534,6 +546,73 @@ body {
   color: #c0392b;
   font-size: 12px;
   line-height: 17px;
+}
+/* 枠。外側の札と見分けがつくように、濃い線で囲み、少し内側に置く。 */
+.pin-group {
+  margin: 8px;
+  border: 1px solid #8a8a8a;
+  border-radius: 6px;
+}
+.pin-group.dragging {
+  opacity: 0.4;
+}
+/* 枠の前後に落とす線は、箱の外に引く。 */
+.pin-group.drop-before {
+  box-shadow: 0 -3px 0 #0066cc;
+}
+.pin-group.drop-after {
+  box-shadow: 0 3px 0 #0066cc;
+}
+.pin-group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 4px 4px;
+  border-bottom: 1px solid #ddd;
+  border-radius: 6px 6px 0 0;
+  background: #f5f5f5;
+}
+.pin-group-name {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid #c4c4c4;
+  border-radius: 4px;
+  background: #fff;
+  color: #333;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+.pin-group-name:focus-visible {
+  outline: 2px solid #0066cc;
+  outline-offset: 1px;
+}
+.pin-group-count {
+  flex: none;
+  color: #666;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pin-group-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pin-group-empty {
+  padding: 12px;
+  color: #666;
+  font-size: 12px;
+  text-align: center;
+}
+.pin-group-empty.drop-in {
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 2px #0066cc;
+}
+/* 枠の下の端。札をここに落とすと、枠の外（すぐ後ろ）に出る。 */
+.pin-group-tail {
+  height: 10px;
 }
 .pin-add {
   display: flex;

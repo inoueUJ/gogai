@@ -240,3 +240,92 @@ describe("parseAgentPage", () => {
     expect(parseAgentPage('{"names":{}}')).toBeNull();
   });
 });
+
+describe("buildPageModel with groups", () => {
+  const withGroups = (groups: Array<{ name: string; urls: string[] }>, sources = SOURCES, pinned = PINNED) =>
+    buildPageModel({ agent: AGENT, sources, pinned, groups, historyOrder: HISTORY, previous: new Map(), now });
+  const titles = (page: ReturnType<typeof withGroups>["page"]) => page.sections.map((s) => [s.site, s.items.map((e) => e.headline)]);
+
+  // 必ず読むページの2つ（フィードと、SNS のリスト）を、1つの枠に入れる。
+  const both = [{ name: "まとめ", urls: ["https://feed.test/feed", "https://social.test/list"] }];
+
+  test("the pages of a group make one section, under the group's name, where its first page was pinned", () => {
+    const { page } = withGroups(both);
+    expect(page.sections.map((s) => [s.site, s.name])).toEqual([
+      ["group:0", "まとめ"],
+      ["blog.test", "blog.test"],
+      ["news.test", "news.test"],
+    ]);
+  });
+
+  test("inside a group the choice is the same as in any section: fresh first, in the agent's order", () => {
+    const { page, dropped } = withGroups(both);
+    // AI の順は、投稿1、フィードの記事、投稿2、金曜の記事。3日より古い記事は、枠でも載せない。
+    expect(titles(page)[0]).toEqual(["group:0", ["投稿1", "フィードの記事", "投稿2", "金曜の記事"]]);
+    expect(dropped).toContain(`${FRESH_DAYS}日より古い：https://feed.test/z2`);
+  });
+
+  test("each article keeps the site it came from, and the group lists those sites for its heading", () => {
+    const { page } = withGroups(both);
+    const group = page.sections[0]!;
+    expect(group.sites).toEqual(["social.test", "feed.test"]);
+    expect(group.items.map((e) => [e.site, e.siteName])).toEqual([
+      ["social.test", "ソーシャル"],
+      ["feed.test", "フィードの名前"],
+      ["social.test", "ソーシャル"],
+      ["feed.test", "フィードの名前"],
+    ]);
+    expect(page.sections[1]!.sites).toBeUndefined();
+  });
+
+  test("the quiz of a group borrows the icon of the article's own site", () => {
+    const { page } = withGroups(both);
+    expect(page.quiz[0]).toEqual({ url: "https://social.test/p/1", site: "social.test", siteName: "まとめ", question: "問い1", answer: "答え1" });
+  });
+
+  test("a group takes its place among the pinned sites by its first page", () => {
+    const { page } = withGroups([{ name: "あとの枠", urls: ["https://social.test/list/"] }]);
+    // 貼った順は、フィードが先。枠は、SNS のリストがあった2番目。URL の末尾の / は見ない。
+    expect(page.sections.map((s) => s.site)).toEqual(["feed.test", "group:0", "blog.test", "news.test"]);
+  });
+
+  test("a group joins pages, not sites: another page of the same site keeps the site's own section", () => {
+    const sources = [
+      ...SOURCES,
+      source("https://social.test/other", "social.test", [
+        { url: "https://social.test/p/9", date: hoursAgo(4) },
+        { url: "https://social.test/p/2", date: hoursAgo(3) }, // 枠に入れたページにもある投稿
+      ]),
+    ];
+    const agent: AgentPage = { ...AGENT, items: [...AGENT.items, { url: "https://social.test/p/9", headline: "投稿9" }] };
+    const { page } = buildPageModel({ agent, sources, pinned: PINNED, groups: both, historyOrder: HISTORY, previous: new Map(), now });
+    const bySection = new Map(page.sections.map((s) => [s.site, s.items.map((e) => e.headline)]));
+    expect(bySection.get("group:0")).toEqual(["投稿1", "フィードの記事", "投稿2", "金曜の記事"]);
+    expect(bySection.get("social.test")).toEqual(["投稿2", "投稿9"]);
+  });
+
+  test("a pinned page that was redirected to another site still lands in its group", () => {
+    // 貼ったのは feed.test のフィード。着いた先は moved.test。サイトで見分けていたら、枠から外れる。
+    const sources = SOURCES.map((s) => (s.url === "https://feed.test/feed" ? { ...s, site: "moved.test" } : s));
+    const { page } = withGroups(both, sources);
+    expect(page.sections.map((s) => s.site)).toEqual(["group:0", "blog.test", "news.test"]);
+    expect(page.sections[0]!.sites).toEqual(["social.test", "moved.test"]);
+  });
+
+  test("a group holds no more than any section, however many pages it joins", () => {
+    const feeds = ["a", "b", "c"].map((n) =>
+      source(`https://${n}.test/feed`, `${n}.test`, [1, 2, 3].map((i) => ({ url: `https://${n}.test/${i}`, date: hoursAgo(i) })), { pinned: true, kind: "feed" }),
+    );
+    const agent: AgentPage = { names: {}, items: feeds.flatMap((f) => f.items.map((item) => ({ url: item.url, headline: item.url }))) };
+    const urls = feeds.map((f) => f.url);
+    const { page } = buildPageModel({ agent, sources: feeds, pinned: urls, groups: [{ name: "三つ", urls }], historyOrder: [], previous: new Map(), now });
+    expect(page.sections).toHaveLength(1);
+    expect(page.sections[0]!.items).toHaveLength(MAX_ITEMS_PER_SECTION);
+  });
+
+  test("with no groups, or a group whose pages were not read, nothing changes", () => {
+    const plain = build().page;
+    expect(withGroups([]).page.sections).toEqual(plain.sections);
+    expect(withGroups([{ name: "読まなかった", urls: ["https://unread.test/"] }]).page.sections).toEqual(plain.sections);
+  });
+});
