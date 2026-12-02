@@ -17,7 +17,6 @@ import { useHomepageBuild } from './useHomepageBuild';
 function App() {
   const [loading, setLoading] = useState(true);
   const [apiKey, setApiKey] = useState<string | null>(null);
-  const [systemPrompt, setSystemPrompt] = useState('');
   const [blockedSites, setBlockedSites] = useState<string[]>(DEFAULT_BLOCKED_SITES);
   const [pinnedUrls, setPinnedUrls] = useState<string[]>([]);
   const [model, setModel] = useState<HomepageModel>(DEFAULT_MODEL);
@@ -56,7 +55,6 @@ function App() {
           extensionStore.get<string>(KEYS.activeSessionId),
         ]);
         setApiKey(settings.apiKey);
-        setSystemPrompt(settings.systemPrompt);
         setBlockedSites(settings.blockedSites);
         setPinnedUrls(settings.pinnedUrls);
         setModel(settings.model);
@@ -93,17 +91,12 @@ function App() {
     }
   }, []);
 
-  // 注文と、読まないサイトと、必ず読むページは、ページの中身を決める。だから保存したら、すぐ作り直す。
-  const savePrompt = useCallback(
-    async (prompt: string, sites: string[], pages: string[]) => {
-      await Promise.all([
-        saveSetting('systemPrompt', prompt),
-        saveSetting('blockedSites', sites),
-        saveSetting('pinnedUrls', pages),
-      ]);
+  // 読まないサイトと、必ず読むページは、ページの中身を決める。だから保存したら、すぐ作り直す。
+  const saveSources = useCallback(
+    async (sites: string[], pages: string[]) => {
+      await Promise.all([saveSetting('blockedSites', sites), saveSetting('pinnedUrls', pages)]);
       setBlockedSites(sites);
       setPinnedUrls(pages);
-      setSystemPrompt(prompt);
       setShowSettings(false);
       setPage(null);
       build();
@@ -128,14 +121,13 @@ function App() {
   // 作っている最中も。初めは紙面がある画面にしか無く、紙面が無いと設定に行けなかった。
   const header = (
     <Header>
-      <button className="text-btn" onClick={() => setShowSettings(true)} title="ページを自分好みにする">
+      <button className="text-btn" onClick={() => setShowSettings(true)}>
         設定
       </button>
     </Header>
   );
   const settings = showSettings && (
     <SettingsModal
-      initialPrompt={systemPrompt}
       blockedSites={blockedSites}
       pinnedUrls={pinnedUrls}
       apiKey={apiKey}
@@ -145,7 +137,7 @@ function App() {
       autoRebuild={autoRebuild}
       onToggleAutoRebuild={toggleAutoRebuild}
       onClose={() => setShowSettings(false)}
-      onSave={savePrompt}
+      onSave={saveSources}
     />
   );
 

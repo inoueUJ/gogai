@@ -32,7 +32,6 @@ async function main() {
     client,
     bridge: nodeBridge,
     store,
-    userSystemPrompt: process.env.HOMEPAGE_PROMPT,
     // 必ず読むページ。カンマで区切る。ここはログインしていないので、公開のページでしか試せない。
     pinnedUrls: process.env.HOMEPAGE_PINNED?.split(','),
     callbacks: {

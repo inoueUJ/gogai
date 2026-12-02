@@ -99,12 +99,6 @@ describe("buildKickoffMessage", () => {
     expect(message.indexOf("- https://x.com/i/lists/123")).toBeLessThan(message.indexOf(KICKOFF_LABELS.feeds));
     expect(buildKickoffMessage({ now, feeds: [] })).not.toContain(KICKOFF_LABELS.feeds);
   });
-
-  test("keeps the user's standing instructions after the pinned pages", () => {
-    const message = buildKickoffMessage({ now, pinnedUrls: ["https://x.com/i/lists/123"], userSystemPrompt: "技術の話を中心に" });
-    expect(message.indexOf(KICKOFF_LABELS.pinned)).toBeLessThan(message.indexOf(KICKOFF_LABELS.standing));
-    expect(message).toContain("技術の話を中心に");
-  });
 });
 
 describe("the prompt and the tools agree", () => {

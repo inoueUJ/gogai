@@ -172,7 +172,7 @@ export class BuildManager {
     this.settled = new Promise<void>((resolve) => (markSettled = resolve));
 
     try {
-      const { apiKey, systemPrompt, pinnedUrls, model } = await loadSettings();
+      const { apiKey, pinnedUrls, model } = await loadSettings();
       if (!apiKey) {
         console.warn('[BuildManager] startBuild をやめた。保存された API キーが無い');
         const message = 'Anthropic の API キーが見つからない。キーを入れてから、もう一度。';
@@ -198,7 +198,6 @@ export class BuildManager {
         client,
         bridge: browserBridge,
         store: extensionStore,
-        userSystemPrompt: systemPrompt,
         // 関数で渡す。道具が呼ばれるたびに読み直すので、作っている途中で保存した一覧も効く。
         blockedSites: async () => (await loadSettings()).blockedSites,
         // こちらは、始めるときに読んだ分で固定する。頼み方に書いた分と、道具が足す分を同じにするため。

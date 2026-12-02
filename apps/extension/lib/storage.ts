@@ -18,7 +18,6 @@ export const KEYS = {
   // agent-core が覚えるもの（キー、エージェントと環境の ID、動いているセッション、送ったファイル、載せた記事）
   ...AGENT_KEYS,
   homepage: 'homepageData',
-  systemPrompt: 'systemPrompt',
   blockedSites: 'blockedSites',
   pinnedUrls: 'pinnedUrls',
   model: 'model',
@@ -38,8 +37,6 @@ export interface Homepage {
 
 export interface Settings {
   apiKey: string | null;
-  /** いつもの注文。毎回の頼み方に付け足される。 */
-  systemPrompt: string;
   blockedSites: string[];
   /**
    * 必ず読むページ。履歴からは出てこない「誰を読むか」を、人が URL で渡す。ページの URL でも、フィードの URL でもよい。
@@ -68,7 +65,6 @@ export const extensionStore: KVStore = {
 export async function loadSettings(): Promise<Settings> {
   const s = await browser.storage.local.get([
     KEYS.apiKey,
-    KEYS.systemPrompt,
     KEYS.blockedSites,
     KEYS.pinnedUrls,
     KEYS.model,
@@ -77,7 +73,6 @@ export async function loadSettings(): Promise<Settings> {
   const model = s[KEYS.model] as string | undefined;
   return {
     apiKey: (s[KEYS.apiKey] as string | undefined) ?? null,
-    systemPrompt: (s[KEYS.systemPrompt] as string | undefined) ?? '',
     blockedSites: (s[KEYS.blockedSites] as string[] | undefined) ?? [...DEFAULT_BLOCKED_SITES],
     pinnedUrls: (s[KEYS.pinnedUrls] as string[] | undefined) ?? [],
     // 保存してあるモデルが、もう選べないものだったら、既定に戻す。
@@ -89,7 +84,6 @@ export async function loadSettings(): Promise<Settings> {
 export async function saveSetting<
   K extends
     | 'apiKey'
-    | 'systemPrompt'
     | 'blockedSites'
     | 'pinnedUrls'
     | 'model'

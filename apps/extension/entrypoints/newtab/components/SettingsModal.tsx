@@ -21,7 +21,6 @@ function describeReplaced(result: ReplaceKeyResult): string {
 }
 
 export function SettingsModal({
-  initialPrompt,
   blockedSites,
   pinnedUrls,
   apiKey,
@@ -33,7 +32,6 @@ export function SettingsModal({
   onClose,
   onSave,
 }: {
-  initialPrompt: string;
   blockedSites: string[];
   /** 必ず読むページ。履歴からは出てこない「誰を読むか」を、URL で渡す。ページでもフィードでもよい。 */
   pinnedUrls: string[];
@@ -45,9 +43,8 @@ export function SettingsModal({
   autoRebuild: boolean;
   onToggleAutoRebuild: (next: boolean) => void;
   onClose: () => void;
-  onSave: (prompt: string, blockedSites: string[], pinnedUrls: string[]) => void;
+  onSave: (blockedSites: string[], pinnedUrls: string[]) => void;
 }) {
-  const [draft, setDraft] = useState(initialPrompt);
   const [blockedDraft, setBlockedDraft] = useState(blockedSites.join("\n"));
   const [pinnedDraft, setPinnedDraft] = useState(pinnedUrls.join("\n"));
   // 書いている途中から、どの行を読み、どの行を読まないかを出す。
@@ -83,22 +80,7 @@ export function SettingsModal({
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div style={{ backgroundColor: "white", borderRadius: 8, padding: 24, width: "90%", maxWidth: 600, maxHeight: "90vh", overflowY: "auto" }}>
-        <h2 style={{ marginTop: 0, color: "#333" }}>ページを自分好みにする</h2>
-        <p style={{ color: "#666" }}>いつもの注文。毎回の頼み方に付け足される。エージェントの元の方針より優先される。</p>
-        <textarea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="例：「技術ニュースを中心に」「仕事で使っている道具のリリースを先に」"
-          style={{
-            width: "100%",
-            minHeight: 200,
-            padding: 12,
-            fontSize: 14,
-            borderRadius: 4,
-            border: "1px solid #ddd",
-            fontFamily: "inherit",
-          }}
-        />
+        <h2 style={{ marginTop: 0, color: "#333" }}>設定</h2>
         <label style={{ display: "block", marginTop: 16, color: "#333", fontSize: 14 }}>
           必ず読むページ
           <textarea
@@ -215,7 +197,7 @@ export function SettingsModal({
           >
             やめる
           </button>
-          <button onClick={() => onSave(draft, blockedList, pinned.urls)} style={btn}>
+          <button onClick={() => onSave(blockedList, pinned.urls)} style={btn}>
             保存して作り直す
           </button>
         </div>

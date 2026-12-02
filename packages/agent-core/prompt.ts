@@ -14,7 +14,6 @@ export const BLOCKED_REASON = "設定で読まないことになっているサ�
 export const KICKOFF_LABELS = {
   pinned: "必ず読むページ",
   feeds: "号外が先に読んだフィード",
-  standing: "使う人のいつもの注文",
 } as const;
 
 /**
@@ -114,7 +113,6 @@ export const HOMEPAGE_SYSTEM_PROMPT = `あなたは、使う人の閲覧履歴�
 
 export interface KickoffInput {
   now: Date;
-  userSystemPrompt?: string;
   /** 必ず読むページのうち、ブラウザで開くもの。parsePinnedUrls が通し、フィードではなかったもの。 */
   pinnedUrls?: string[];
   /** 号外が先に読んで、作業場に置いたフィード。 */
@@ -131,7 +129,7 @@ export function getTimeOfDay(date: Date): "morning" | "afternoon" | "evening" | 
 
 const TIME_OF_DAY_JA = { morning: "朝", afternoon: "昼", evening: "夕方", night: "夜" } as const;
 
-export function buildKickoffMessage({ now, userSystemPrompt, pinnedUrls, feeds }: KickoffInput): string {
+export function buildKickoffMessage({ now, pinnedUrls, feeds }: KickoffInput): string {
   const dateLine = now.toLocaleDateString("ja-JP", {
     weekday: "long",
     year: "numeric",
@@ -154,9 +152,6 @@ export function buildKickoffMessage({ now, userSystemPrompt, pinnedUrls, feeds }
       ? `\n${KICKOFF_LABELS.feeds}（使う人が貼ったもの。もう作業場にある。getPageHtml で頼まない）：\n${feeds
           .map((feed) => `- ${feed.mountPath}（${feed.title}、${feed.bytes}字）`)
           .join("\n")}`
-      : ``,
-    userSystemPrompt?.trim()
-      ? `\n${KICKOFF_LABELS.standing}（あなたの決まりより優先する）：\n${userSystemPrompt.trim()}`
       : ``,
     ``,
     `getHistory から始め、ページを読み、${OUTPUT_PATH} に書く。`,

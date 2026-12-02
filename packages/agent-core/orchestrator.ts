@@ -89,7 +89,6 @@ export interface RunOptions {
   client: Anthropic;
   bridge: BrowserBridge;
   store: KVStore;
-  userSystemPrompt?: string;
   /**
    * 道具が決して読まないサイト。関数で渡すと、道具が呼ばれるたびに読み直す。
    * 作っている途中で一覧を保存し直しても、残りの道具に効く。
@@ -344,7 +343,6 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
                   type: 'text',
                   text: buildKickoffMessage({
                     now: opts.now ?? new Date(),
-                    userSystemPrompt: opts.userSystemPrompt,
                     pinnedUrls: memo.pinnedFeeds.pages,
                     feeds: memo.pinnedFeeds.placed,
                   }),
