@@ -163,6 +163,19 @@ describe("buildKickoffMessage", () => {
     expect(message.indexOf("- https://x.com/i/lists/123")).toBeLessThan(message.indexOf(KICKOFF_LABELS.feeds));
     expect(buildKickoffMessage({ now, feeds: [] })).not.toContain(KICKOFF_LABELS.feeds);
   });
+
+  test("says how many articles each feed file holds, and how many there are in all, so the agent can count what it wrote", () => {
+    const message = buildKickoffMessage({
+      now,
+      feeds: [
+        { mountPath: "/mnt/session/uploads/feeds/a_0.html", title: "ブログ", bytes: 1200, articles: 3 },
+        { mountPath: "/mnt/session/uploads/feeds/b_1.html", title: "ニュース", bytes: 800, articles: 1 },
+      ],
+    });
+    expect(message).toContain("- /mnt/session/uploads/feeds/a_0.html（ブログ、記事3件、1200字）");
+    expect(message).toContain("- /mnt/session/uploads/feeds/b_1.html（ニュース、記事1件、800字）");
+    expect(message).toContain("フィードの記事は、全部で4件。この4件の全部に、見出しを書く。");
+  });
 });
 
 describe("the prompt and the tools agree", () => {
@@ -172,6 +185,13 @@ describe("the prompt and the tools agree", () => {
     for (const phrase of [KICKOFF_LABELS.pinned, KICKOFF_LABELS.feeds, BLOCKED_REASON, OUTPUT_PATH, "<article>", "<time datetime="]) {
       expect(HOMEPAGE_SYSTEM_PROMPT).toContain(phrase);
     }
+  });
+
+  test("the prompt does not let the agent choose among a feed's articles: 号外 decides which ones show", () => {
+    // フィードの記事を AI に選ばせると、5件より多いフィードから、1〜3件しか返ってこなかった。
+    // だから指示文は「選ばない。全部に見出しを書く」と言う。「1つのフィードから何件まで」を、もう一度書かない。
+    expect(HOMEPAGE_SYSTEM_PROMPT).toContain("フィードの記事は、選ばない");
+    expect(HOMEPAGE_SYSTEM_PROMPT).not.toMatch(/1つのフィードから/);
   });
 
   test("the prompt has no rule of its own about how new an article must be: that is the page model's", () => {

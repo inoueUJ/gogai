@@ -214,9 +214,12 @@ export class BuildManager {
         },
       });
 
-      // 載せられる記事が1つも無ければ、失敗にする。前の紙面を、空の紙面で上書きしない。
+      // 紙面が空で返ってきたら、失敗にする。前の紙面を、上書きしない。
+      // 空で返るのは、載せられる記事が1つも無いときと、AI がフィードの記事に見出しを1件も書かなかったとき（page-model.ts）。
       if (result.page.sections.length === 0) {
-        throw new Error('載せられる記事が1つも無かった。記録の「dropped」の行に、捨てた理由がある。');
+        throw new Error(
+          '紙面を作れなかった。載せられる記事が1つも無いか、AI がフィードの記事に見出しを1件も書かなかった。記録の「dropped」の行に、理由がある。',
+        );
       }
       await saveHomepage(result.page);
 

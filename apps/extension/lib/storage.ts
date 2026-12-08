@@ -18,7 +18,7 @@ import {
  * 自分で動かす道具ならこれでよい。配るならだめ。
  */
 export const KEYS = {
-  // agent-core が覚えるもの（キー、エージェントと環境の ID、動いているセッション、送ったファイル、載せた記事、必ず読むページの名前）
+  // agent-core が覚えるもの（キー、エージェントと環境の ID、動いているセッション、送ったファイル、載せた記事、必ず読むページの名前、フィードの記事の見出し）
   ...AGENT_KEYS,
   homepage: 'homepageData',
   blockedSites: 'blockedSites',

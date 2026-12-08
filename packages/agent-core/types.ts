@@ -65,6 +65,8 @@ export interface PageRef {
    * エージェントは、指示文の「フィードの記事」の決まりで読む。
    */
   kind?: 'feed';
+  /** フィードのときだけ。このファイルに入っている記事の数。AI は、この全部に見出しを書く。 */
+  articles?: number;
 }
 
 export interface GetPageHtmlResult {
@@ -86,6 +88,49 @@ export interface CatalogItem {
   image?: string;
   /** image が、投稿した人の顔。 */
   person?: boolean;
+  /**
+   * 元の題。フィードの記事にだけ入る。AI が見出しを書かなかった記事を、紙面から落とさずに、この題で出すため。
+   * ページから抜き出した記事には無い（ページのリンクの字は、題とは限らない）。
+   */
+  title?: string;
+}
+
+/** フィードの記事1つ。拡張機能（lib/feed.ts）が RSS や Atom から読んだもの。 */
+export interface FeedItem {
+  title: string;
+  /** 記事そのものの URL。http か https だけ。 */
+  link: string;
+  /** 出した日時。世界標準時の ISO の形（2026-11-18T09:00:00.000Z）。フィードに無ければ、無し。 */
+  date?: string;
+  author?: string;
+  /** 本文の始めの方を、字だけにしたもの。 */
+  summary?: string;
+  /** 記事の絵（https だけ）。紙面で記事の横に小さく出す。AI には渡さない。 */
+  image?: string;
+  /** image が、人の顔らしい。丸く出す。 */
+  person?: boolean;
+}
+
+export interface Feed {
+  title: string;
+  /** フィードが指している、サイトのページ。 */
+  site?: string;
+  /** 新しい順。日時の無い記事は、フィードに書いてある順のまま、後ろ。 */
+  items: FeedItem[];
+}
+
+/**
+ * 読めたフィード1つ。動かす側（BrowserBridge の readFeeds）は、読むだけ。
+ * どの記事を紙面の候補にし、どの記事を AI に渡すかは、agent-core が決める（feed-plan.ts）。
+ */
+export interface ReadFeed {
+  /** 使う人が貼った URL。 */
+  url: string;
+  /** 転送のあと、最終的に着いた場所。 */
+  finalUrl: string;
+  /** そのフィードが届いたアドレス。動かす側がわかるときだけ。 */
+  ip?: string;
+  feed: Feed;
 }
 
 /** 取ってきたページ1枚分。 */
@@ -115,9 +160,10 @@ export interface BrowserBridge {
 
   /**
    * 必ず読むページを、フィード（RSS か Atom）として読んでみる。窓は開かない。AI が始める前に1回だけ呼ぶ。
-   * 記事は、全部のフィードを合わせて上限まで。フィードでなかった URL は rest で返す（あとで getPageHtml で開く）。
+   * 返すのは、読めたフィードそのもの。記事を絞るのも、HTML に直すのも、呼んだ側（orchestrator.ts）がやる。
+   * フィードでなかった URL は rest で返す（あとで getPageHtml で開く）。
    */
-  readFeeds(urls: string[]): Promise<{ pages: ScrapedPage[]; failed: Array<{ url: string; reason: string }>; rest: string[] }>;
+  readFeeds(urls: string[]): Promise<{ feeds: ReadFeed[]; failed: Array<{ url: string; reason: string }>; rest: string[] }>;
 
   getPageHtml(args: {
     urls: string[];
@@ -156,4 +202,13 @@ export interface HomepageBuildResult {
   sessionId: string;
   /** AI が書いたデータの出どころ。作業場に書かれたファイルか、最後の文章の中か。 */
   source: 'session-output' | 'message-fence';
+  /** フィードの記事を、AI がどれだけ書いたか。記録の行と同じ数。試すための道具（harness）が確かめに使う。 */
+  feeds: {
+    /** AI に渡した記事の数。 */
+    given: number;
+    /** そのうち、AI が見出しを書いた数。 */
+    written: number;
+    /** 紙面に、元の題のまま出した記事の数（書き漏らした記事と、まだ渡していない記事）。 */
+    untitled: number;
+  };
 }

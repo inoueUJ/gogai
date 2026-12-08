@@ -12,7 +12,7 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-import { runHomepageBuild } from '@gogai/agent-core';
+import { MAX_ITEMS_PER_SECTION, runHomepageBuild } from '@gogai/agent-core';
 
 import { FileKVStore, OUT_DIR, OUT_PATH, STATE_PATH, nodeBridge } from './node-bridge';
 
@@ -53,14 +53,18 @@ async function main() {
 
   writeFileSync(OUT_PATH, JSON.stringify(result.page, null, 2));
 
-  const { page } = result;
+  const { page, feeds } = result;
   const items = page.sections.flatMap((s) => s.items);
+  /** 日本語の字（かな、漢字）が1つも無い見出し。 */
+  const notJapanese = items.filter((e) => !/[\u3040-\u30ff\u4e00-\u9fff]/.test(e.headline));
   console.log('\n\n========== RESULT ==========');
   console.log(`session      : ${result.sessionId}`);
   console.log(`source       : ${result.source}`);
   console.log(`sections     : ${page.sections.map((s) => `${s.name}（${s.items.length}）`).join('、')}`);
   console.log(`today's top  : ${page.top.map((e) => e.headline).join(' / ')}`);
   console.log(`quiz         : ${page.quiz.length}`);
+  // フィードの記事は、AI が選ばない。渡した全部に見出しを書いたかを、ここで数える。
+  console.log(`feed articles: AI に渡した ${feeds.given}、AI が書いた ${feeds.written}、書き漏らし ${feeds.given - feeds.written}、元の題のまま出した ${feeds.untitled}`);
   console.log(`elapsed      : ${elapsed}s`);
   console.log(`written to   : ${OUT_PATH}`);
 
@@ -69,10 +73,12 @@ async function main() {
     { label: '載せる記事がある', pass: items.length > 0 },
     { label: 'リンクは全部 http か https', pass: items.every((e) => /^https?:\/\//.test(e.url)) },
     { label: '絵は全部 https', pass: items.every((e) => !e.image || e.image.startsWith('https://')) },
-    { label: '1つのセクションに6件まで', pass: page.sections.every((s) => s.items.length <= 6) },
+    { label: `1つのセクションに${MAX_ITEMS_PER_SECTION}件まで`, pass: page.sections.every((s) => s.items.length <= MAX_ITEMS_PER_SECTION) },
     { label: '今日の3本は3つまでで、どれも新しい', pass: page.top.length <= 3 && page.top.every((e) => e.fresh) },
     { label: 'クイズは、新しい1位の記事だけ', pass: page.quiz.every((q) => page.sections.some((s) => s.items[0]?.url === q.url && s.items[0].fresh)) },
-    { label: '見出しは日本語', pass: items.every((e) => /[\u3040-\u30ff\u4e00-\u9fff]/.test(e.headline)) },
+    // AI が見出しを書かなかったフィードの記事は、元の題のまま出す。英語の題は、その数まで。
+    { label: 'AI が書いた見出しは日本語', pass: notJapanese.length <= feeds.untitled },
+    { label: 'フィードの記事は、渡した全部に AI が見出しを書いた', pass: feeds.written === feeds.given },
   ];
 
   console.log('\n========== CHECKS ==========');

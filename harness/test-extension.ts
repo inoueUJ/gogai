@@ -298,7 +298,12 @@ try {
       {
         site: "news.ycombinator.com",
         name: "確かめ用ニュース",
-        items: [entry("https://news.ycombinator.com/item?id=1", "確かめ用の1本目", true), entry("javascript:alert(1)", "押せない記事", false)],
+        items: [
+          entry("https://news.ycombinator.com/item?id=1", "確かめ用の1本目", true),
+          entry("javascript:alert(1)", "押せない記事", false),
+          // 新しい記事が足りない席を埋める記事（前の日までに載せた記事か、古い記事）。薄く、日付つきで出る。
+          { ...entry("https://news.ycombinator.com/item?id=2", "前に載せた記事", false), past: true, date: new Date(Date.now() - 8 * 86_400_000).toISOString() },
+        ],
       },
     ],
     quiz: [
@@ -311,7 +316,7 @@ try {
     homepageData: { page: ${JSON.stringify(saved)}, timestamp: new Date().toISOString() },
   })`);
   await page.send("Page.reload");
-  type Drawn = { frames: number; headings: string[]; sections: number; jsLinks: number; icons: number; drawn: number; answer: boolean };
+  type Drawn = { frames: number; headings: string[]; sections: number; jsLinks: number; icons: number; drawn: number; answer: boolean; rows: number; past: number; pastDate: string; dimmed: boolean };
   let paper: Drawn | null = null;
   for (let i = 0; i < 40 && !paper; i++) {
     await sleep(250);
@@ -324,7 +329,14 @@ try {
           await Promise.all(icons.map((img) => (img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; }))));
           [...root.querySelectorAll("button")].find((b) => b.textContent.includes("答えを見る"))?.click();
           await new Promise((r) => setTimeout(r, 100));
+          const rows = [...root.querySelectorAll(".paper-sec li.entry")];
+          const pastRows = rows.filter((li) => li.classList.contains("past"));
+          const inkOf = (li) => (li ? getComputedStyle(li.querySelector(".entry-body")).color : "");
           return JSON.stringify({
+            rows: rows.length,
+            past: pastRows.length,
+            pastDate: pastRows[0]?.querySelector("time")?.textContent ?? "",
+            dimmed: pastRows.length > 0 && inkOf(pastRows[0]) !== inkOf(rows.find((li) => !li.classList.contains("past"))),
             frames: document.querySelectorAll("iframe").length,
             headings: [...root.querySelectorAll("h2, h3")].map((h) => h.textContent.trim()),
             sections: root.querySelectorAll(".paper-sec").length,
@@ -354,6 +366,11 @@ try {
     paper ? `アイコン=${paper.icons} 絵が出た=${paper.drawn}` : undefined,
   );
   check("a quiz answer opens when asked for", paper?.answer === true);
+  check(
+    "an article that fills an empty seat is on the page with the rest, dimmed, with its date",
+    paper !== null && paper.rows === 3 && paper.past === 1 && /\d+月\d+日/.test(paper.pastDate) && paper.dimmed,
+    paper ? `行=${paper.rows} 薄い記事=${paper.past} 日付=${paper.pastDate} 色が違う=${paper.dimmed}` : undefined,
+  );
 
   // ---- 7. 帯（検索窓）と、紙面の上の「作り直す」 -----------------------------------
   // 幅の狭い窓では、帯のアイコンをしまう。画面なしの Chrome の窓は狭いので、ここだけ広い窓にして測り、すぐ戻す。

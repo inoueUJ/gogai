@@ -34,6 +34,8 @@ export const STORAGE_KEYS = {
   shownHistory: "shownHistory",
   /** 必ず読むページの、名前と読み方。前に作ったときに分かったこと。設定の札に出す（pinned-info.ts）。 */
   pinnedInfo: "pinnedInfo",
+  /** AI がフィードの記事に書いた見出し。出どころごとに覚える。同じ記事を、毎日 AI に渡さないように（headlines.ts）。 */
+  headlines: "headlines",
 } as const;
 
 const ENVIRONMENT_NAME = "gogai-builder-env";

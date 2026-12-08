@@ -40,15 +40,45 @@ function Thumb({ entry, iconFor }: { entry: PageEntry; iconFor: IconFor }) {
   return <img className="thumb icon" src={iconFor(entry.url)} alt="" />;
 }
 
-function Entry({ entry, iconFor, withSite }: { entry: PageEntry; iconFor: IconFor; withSite?: boolean }) {
+/**
+ * 記事の日付を、短く出す（12月4日）。紙面を作った年と違う年の記事は、年も出す（2025年12月4日）。
+ * 日の境目は、見る人の時計で数える。読めない日時は、空。
+ */
+export function entryDate(iso: string, builtAt: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const day = `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.getFullYear() === new Date(builtAt).getFullYear() ? day : `${date.getFullYear()}年${day}`;
+}
+
+function Entry({
+  entry,
+  iconFor,
+  withSite,
+  builtAt,
+}: {
+  entry: PageEntry;
+  iconFor: IconFor;
+  withSite?: boolean;
+  builtAt: string;
+}) {
   // 出どころを示す小さな字。今日の3本と、枠のセクションでは、どのサイトから来たか。投稿では、誰が言ったか。
   const meta = [withSite ? entry.siteName : "", entry.who ?? ""].filter(Boolean).join(" ・ ");
+  // 前の日までに載せた記事と、古い記事（past）は、新しい記事が足りない席を埋めている。
+  // 薄くして、日付を出す。折りたたまない。どのセクションにも、同じ数の行が見えるように。
+  const when = entry.past && entry.date ? entryDate(entry.date, builtAt) : "";
   return (
-    <li className="entry">
+    <li className={entry.past ? "entry past" : "entry"}>
       <Thumb entry={entry} iconFor={iconFor} />
       <div className="entry-body">
         {isWebUrl(entry.url) ? <a href={entry.url}>{entry.headline}</a> : <span>{entry.headline}</span>}
-        {meta && <div className="entry-meta">{meta}</div>}
+        {(meta || when) && (
+          <div className="entry-meta">
+            {meta}
+            {meta && when ? " ・ " : ""}
+            {when && <time dateTime={entry.date}>{when}</time>}
+          </div>
+        )}
       </div>
     </li>
   );
@@ -84,7 +114,7 @@ export function Paper({ page, iconFor }: { page: PageModel; iconFor: IconFor }) 
           <h2 id="paper-top">今日の{page.top.length}本</h2>
           <ol>
             {page.top.map((entry) => (
-              <Entry key={entry.url} entry={entry} iconFor={iconFor} withSite />
+              <Entry key={entry.url} entry={entry} iconFor={iconFor} withSite builtAt={page.builtAt} />
             ))}
           </ol>
         </section>
@@ -109,7 +139,13 @@ export function Paper({ page, iconFor }: { page: PageModel; iconFor: IconFor }) 
             <ul>
               {section.items.map((entry) => (
                 // 枠の中は、いくつかのサイトの記事が混ざる。どのサイトの記事かを、小さな字で出す。
-                <Entry key={entry.url} entry={entry} iconFor={iconFor} withSite={Boolean(section.sites)} />
+                <Entry
+                  key={entry.url}
+                  entry={entry}
+                  iconFor={iconFor}
+                  withSite={Boolean(section.sites)}
+                  builtAt={page.builtAt}
+                />
               ))}
             </ul>
           </section>

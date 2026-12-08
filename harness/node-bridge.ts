@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { BrowserBridge, KVStore, RawSiteMetadata, ScrapedPage } from '@gogai/agent-core';
 
 import { cleanHtmlForLLM } from '../apps/extension/lib/clean-html';
-import { feedPages, fetchFeed } from '../apps/extension/lib/feed';
+import { fetchFeed, sortFeedReads } from '../apps/extension/lib/feed';
 import { itemsFromHtml } from '../apps/extension/lib/page-items';
 import { readPages, type PageReaders } from '../apps/extension/lib/read-pages';
 
@@ -99,11 +99,11 @@ const withAgent = (init?: RequestInit): RequestInit => ({
 
 /**
  * 拡張機能と同じ読み方を、ターミナルからの取得で動かす。
- * フィードは、拡張機能と同じ読み方（feed.ts の feedPages）。記事は、全部のフィードを合わせて100件まで。
+ * フィードは、拡張機能と同じ読み方（feed.ts）。どの記事を AI に渡すかは、agent-core が決める（feed-plan.ts）。
  */
 async function nodeReadFeeds(urls: string[]) {
   const results = await Promise.all(urls.map((url) => fetchFeed(url, (u, init) => fetch(u, withAgent(init)))));
-  return feedPages(urls.map((url, i) => ({ url, result: results[i]! })));
+  return sortFeedReads(urls.map((url, i) => ({ url, result: results[i]! })));
 }
 
 /**

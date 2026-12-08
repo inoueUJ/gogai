@@ -1,5 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 
+import { catalogOf, feedToHtml, planFeeds } from './feed-plan';
+import { headlineLookup, readHeadlines, rememberHeadlines } from './headlines';
 import { buildHistoryDigest, slugifyUrl } from './history-digest';
 import {
   buildPageModel,
@@ -7,12 +9,13 @@ import {
   rememberShown,
   shownDaysAgo,
   siteNamer,
-  siteOf,
+  sourceSite,
+  urlKey,
   type AgentPage,
   type PageSource,
 } from './page-model';
 import { canonicalUrl, parsePinnedUrls, type PinnedGroup } from './pinned';
-import { rememberPinnedInfo } from './pinned-info';
+import { readPinnedInfo, rememberPinnedInfo, rememberedNames } from './pinned-info';
 import { BLOCKED_REASON, OUTPUT_PATH, buildKickoffMessage } from './prompt';
 import { DEFAULTS, MAX_PAGES_PER_CALL } from './schemas';
 import {
@@ -74,7 +77,7 @@ interface BuildMemo {
 }
 
 interface PinnedFeeds {
-  /** 作業場に置いたフィード。最初の頼みごとに、場所を書く。 */
+  /** 作業場に置いたフィード。最初の頼みごとに、場所を書く。AI に渡す記事が無かったフィードは、置かない。 */
   placed: PageRef[];
   /** フィードではなかった、必ず読むページ。AI が開くページ（MAX_PAGES_PER_CALL）に数える。 */
   pages: string[];
@@ -328,11 +331,14 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
           const read = await readPinnedFeeds({
             client,
             bridge,
+            store,
             sessionId,
             rememberUpload,
             emit,
             blockedSites: await currentBlockedSites(),
             pinned,
+            groups: opts.pinnedGroups,
+            now: opts.now ?? new Date(),
           });
           memo.pinnedFeeds = read.feeds;
           memo.sources.push(...read.sources);
@@ -405,32 +411,56 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
     // セクションに分けて並べるのは、ここ（page-model.ts）。
     const now = opts.now ?? new Date();
     const shown = await store.get<unknown>(STORAGE_KEYS.shownHistory);
-    const { page, dropped, repeated } = buildPageModel({
+    const headlines = await store.get<unknown>(STORAGE_KEYS.headlines);
+    const known = await store.get<unknown>(STORAGE_KEYS.pinnedInfo);
+    // 今日 AI が名前を書かなかったサイト（新しい記事が無く、AI に渡さなかったフィード）には、前に作ったときの名前を使う。
+    const names = rememberedNames(readPinnedInfo(known), memo.sources);
+    const { page, dropped, repeated, untitled, feeds } = buildPageModel({
       agent: delivered.page,
       sources: memo.sources,
       pinned,
       groups: opts.pinnedGroups,
       historyOrder: memo.history,
       previous: shownDaysAgo(shown, now),
+      headlines: headlineLookup(readHeadlines(headlines)),
+      names,
       now,
     });
+    // フィードの記事を、AI が全部書いたか。missed が多い日が続くなら、渡す数（feed-plan.ts の上限）を下げる。
+    if (feeds.given) {
+      emit.log(`feed headlines: given ${feeds.given}, written ${feeds.written}, missed ${feeds.given - feeds.written}`);
+    }
     const items = page.sections.reduce((n, s) => n + s.items.length, 0);
-    // repeated は、前の日までに載せた記事が出た数。多い日が続くなら、新しい記事が押し出されている。
+    // repeated は、前の日までに載せた記事が出た数。untitled は、元の題のまま出した記事の数。
     emit.log(
       `page: ${page.sections.length} sections, ${items} items, top ${page.top.length}, quiz ${page.quiz.length}` +
         (repeated ? `, repeated ${repeated}` : '') +
+        (untitled ? `, untitled ${untitled}` : '') +
         (dropped.length ? `, dropped ${dropped.length}` : ''),
     );
     for (const reason of [...delivered.problems, ...dropped].slice(0, 10)) emit.log(`dropped: ${reason}`);
-    if (page.sections.length) await store.set(STORAGE_KEYS.shownHistory, rememberShown(shown, page, now));
-    // 必ず読むページの、名前と読み方を覚える。読んだページの記録（memo）は、このあと消すので、札に出す分だけを残す。
-    const known = await store.get<unknown>(STORAGE_KEYS.pinnedInfo);
-    await store.set(
-      STORAGE_KEYS.pinnedInfo,
-      rememberPinnedInfo(known, pinned, memo.sources, siteNamer(delivered.page, memo.sources)),
-    );
+    // 紙面が空なら、この回は失敗（呼んだ側が、前の紙面を残す）。失敗した回のことは、何も覚えない。
+    // 載せた記事も、見出しも、札の名前も、前のまま。次の回は、この回が無かったのと同じ所から始まる。
+    if (page.sections.length) {
+      await store.set(STORAGE_KEYS.shownHistory, rememberShown(shown, page, now));
+      // AI が今日書いた見出しを覚える。書き漏らした記事は覚えないので、次の回にもう一度 AI に渡る。
+      await store.set(
+        STORAGE_KEYS.headlines,
+        rememberHeadlines(headlines, { sources: memo.sources, agent: delivered.page, now }),
+      );
+      // 必ず読むページの、名前と読み方を覚える。読んだページの記録（memo）は、このあと消すので、札に出す分だけを残す。
+      await store.set(
+        STORAGE_KEYS.pinnedInfo,
+        rememberPinnedInfo(known, pinned, memo.sources, siteNamer(delivered.page, memo.sources, names)),
+      );
+    }
     emit.phase('done');
-    return { page, sessionId, source: delivered.source };
+    return {
+      page,
+      sessionId,
+      source: delivered.source,
+      feeds: { given: feeds.given, written: feeds.written, untitled },
+    };
   } finally {
     // 決まり4：最後に必ず消す。
     // やりとりの記録には、送った履歴とページの中身が全部入っている。
@@ -498,18 +528,64 @@ interface PlaceContext {
  * どの URL がフィードかは、読んでみるまで分からない。AI が始めてから読むと、AI はフィードも
  * 開くページの数（MAX_PAGES_PER_CALL）に数えてしまい、履歴のサイトを少なく選ぶ。
  * 先に読めば、最初の頼みごとで「フィードは読んである。開くのはこのページだけ」と言える。
+ *
+ * 作業場に置くのは、フィードの全部ではない。号外が窓を切り、まだ見出しを書いていない記事だけを置く（feed-plan.ts）。
+ * 紙面の候補（sources の items）には、窓の記事の全部を入れる。AI に渡さなかった記事も、覚えている見出しで紙面に出る。
  */
 async function readPinnedFeeds(
-  ctx: PlaceContext & { bridge: BrowserBridge; blockedSites: string[]; pinned: string[] },
+  ctx: PlaceContext & {
+    bridge: BrowserBridge;
+    store: KVStore;
+    blockedSites: string[];
+    pinned: string[];
+    groups?: PinnedGroup[];
+    now: Date;
+  },
 ): Promise<{ feeds: PinnedFeeds; sources: PageSource[] }> {
   if (ctx.pinned.length === 0) return { feeds: { placed: [], pages: [] }, sources: [] };
   const read = await ctx.bridge.readFeeds(ctx.pinned);
-  const safe = keepSafePages(read.pages, ctx.blockedSites);
-  const placed = await placePages(safe.pages, 'feeds', ctx, () => true);
+  // 止める場所3は、フィードも通る。窓を切る前に確かめる。送らないフィードの記事を、紙面の候補にもしない。
+  const safe = keepSafePages(read.feeds, ctx.blockedSites);
+  const plan = planFeeds({
+    feeds: safe.pages,
+    groups: ctx.groups,
+    headlines: readHeadlines(await ctx.store.get<unknown>(STORAGE_KEYS.headlines)),
+    now: ctx.now,
+  });
+
+  // AI に渡す記事のあるフィードだけを、作業場に置く。全部の記事に見出しがあるフィードは、置かない。
+  const toPlace: ScrapedPage[] = plan.feeds
+    .filter((feed) => feed.given.length > 0)
+    .map((feed) => ({ url: feed.url, finalUrl: feed.finalUrl, title: feed.title, html: feedToHtml(feed), kind: 'feed' }));
+  const placed = await placePages(toPlace, 'feeds', ctx, () => true);
+  const onDesk = new Set(placed.refs.map((ref) => ref.url));
+
+  const sources: PageSource[] = plan.feeds.map((feed) => ({
+    url: feed.url,
+    site: sourceSite(feed.url, feed.finalUrl),
+    title: feed.title,
+    kind: 'feed',
+    pinned: true,
+    items: catalogOf(feed.window),
+    // 置けなかったフィードの記事は、渡していない。書き漏らしに数えない。
+    given: onDesk.has(feed.url)
+      ? feed.given.map((item) => urlKey(item.link)).filter((key): key is string => Boolean(key))
+      : [],
+  }));
+
   // 読めなかったフィードは、記録にだけ出す。AI には、置けたものだけを伝える。
   for (const f of [...read.failed, ...safe.blocked, ...placed.failures]) ctx.emit.log(`feed not read: ${f.url} (${f.reason})`);
+  const { counts } = plan;
+  if (plan.feeds.length) {
+    // 置けなかったフィードの記事は、渡した数に入れない。次の回を待つ分に数える。
+    const given = sources.reduce((n, source) => n + (source.given?.length ?? 0), 0);
+    // window は紙面の候補。given は AI に渡した分。remembered は見出しを覚えている分。waiting は次の回に回した分。
+    ctx.emit.log(
+      `feed articles: window ${counts.window} in ${plan.feeds.length} feed(s), given ${given}, remembered ${counts.remembered}, waiting ${counts.window - counts.remembered - given}`,
+    );
+  }
   ctx.emit.log(`feeds: ${placed.refs.length} placed before the agent starts, ${read.rest.length} pinned page(s) left for the browser`);
-  return { feeds: { placed: placed.refs, pages: read.rest }, sources: placed.sources };
+  return { feeds: { placed: placed.refs, pages: read.rest }, sources };
 }
 
 async function runGetPageHtml(
@@ -586,10 +662,10 @@ async function runGetPageHtml(
  * 転送されて読ませたくないサイトに着くことがある。外向きに見える名前（fritz.box や社内の名前）が、
  * 内側のアドレスを指していることもある。読んだ中身は、送る前にここで捨てる。
  */
-function keepSafePages(
-  loaded: ScrapedPage[],
+function keepSafePages<T extends { url: string; finalUrl?: string; ip?: string }>(
+  loaded: T[],
   blockedSites: string[],
-): { pages: ScrapedPage[]; blocked: GetPageHtmlResult['failed'] } {
+): { pages: T[]; blocked: GetPageHtmlResult['failed'] } {
   const blocked: GetPageHtmlResult['failed'] = [];
   const pages = loaded.filter((page) => {
     const urlAllowed = !page.finalUrl || isAllowedUrl(page.finalUrl, blockedSites);
@@ -603,6 +679,7 @@ function keepSafePages(
 /**
  * 読んだものを Anthropic 側にファイルとして送り、作業場に置く。紙面を組み立てるときの相手（sources）も作る。
  * folder は作業場の中の置き場（ページは pages、フィードは feeds）。置けなかったものは failures に入る。
+ * フィードの sources は、呼んだ側（readPinnedFeeds）が作る。置かなかったフィードの記事も、紙面の候補だから。
  */
 async function placePages(
   pages: ScrapedPage[],
@@ -631,6 +708,8 @@ async function placePages(
         mount_path: `${UPLOAD_ROOT}/${folder}/${filename}`,
       });
 
+      // 投稿（article）の数。フィードでは、AI に渡した記事の数。
+      const posts = page.html.match(/<article[\s>]/g)?.length ?? 0;
       refs.push({
         url: page.url,
         title: page.title,
@@ -639,19 +718,19 @@ async function placePages(
         mountPath: resource.mount_path,
         bytes: page.html.length,
         // フィードを読んだものだと、エージェントに伝える。読み方の決まりが違う（指示文の「フィードの記事」）。
-        ...(page.kind === 'feed' ? { kind: 'feed' as const } : {}),
+        // 記事の数も伝える。AI は、その全部に見出しを書く。
+        ...(page.kind === 'feed' ? { kind: 'feed' as const, articles: posts } : {}),
       });
       // 紙面を組み立てるときに、AI が写した URL を突き合わせる相手。
       sources.push({
         url: page.url,
-        site: siteOf(page.finalUrl ?? page.url) || siteOf(page.url),
+        site: sourceSite(page.url, page.finalUrl),
         title: page.title,
         ...(page.kind === 'feed' ? { kind: 'feed' as const } : {}),
         pinned: isPinned(page.url),
         items: page.items ?? [],
       });
-      // 投稿（article）の数も記録に出す。タイムラインやフィードから何件取れたかを、人が確かめるため。
-      const posts = page.html.match(/<article[\s>]/g)?.length ?? 0;
+      // 記録にも出す。タイムラインやフィードから何件取れたかを、人が確かめるため。
       const count = page.kind === 'feed' ? `, feed, ${posts} items` : posts ? `, ${posts} posts` : '';
       ctx.emit.log(`mounted ${page.url} -> ${resource.mount_path} (${page.html.length}b${count})`);
     } catch (err) {

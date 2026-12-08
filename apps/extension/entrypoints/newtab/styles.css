@@ -299,6 +299,17 @@ body {
   font-size: 13px;
   color: var(--sub);
 }
+/*
+ * 前の日までに載せた記事と、古い記事。新しい記事が足りない席を埋めている。
+ * 見出しを補足の字の色にし、絵も薄くする。新しい記事と、ひと目で見分けられるように。日付は entry-meta に出る。
+ * 字の色は、補足の字と同じ（白の上で 6.8:1）。薄くしても、読める濃さを保つ。
+ */
+.entry.past .entry-body {
+  color: var(--sub);
+}
+.entry.past .thumb {
+  opacity: 0.55;
+}
 .thumb {
   flex: none;
   display: block;

@@ -41,6 +41,19 @@ export function pinnedInfoFor(info: PinnedInfo, url: string): PinnedPageInfo | u
 }
 
 /**
+ * 前に作ったときの、サイトの名前。サイト（www. を取ったホスト名）で引ける形にする。
+ * 紙面の見出しの名前を決めるときに、今日 AI が名前を書かなかったサイトに使う（page-model.ts の siteNamer）。
+ */
+export function rememberedNames(info: PinnedInfo, sources: PageSource[]): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const source of sources) {
+    const name = pinnedInfoFor(info, source.url)?.name;
+    if (name && !Object.hasOwn(names, source.site)) names[source.site] = name;
+  }
+  return names;
+}
+
+/**
  * 作り終わったときに、覚え直す。
  *
  * - 今回読めたページは、今回の結果で上書きする。

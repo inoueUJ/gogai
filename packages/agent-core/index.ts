@@ -3,6 +3,8 @@ export * from './schemas';
 export * from './history-digest';
 export * from './prompt';
 export * from './page-model';
+export * from './headlines';
+export * from './feed-plan';
 export * from './setup';
 export * from './orchestrator';
 export * from './site-filter';

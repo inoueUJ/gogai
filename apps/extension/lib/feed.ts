@@ -1,8 +1,12 @@
 /**
- * RSS と Atom を読んで、エージェントが読める HTML に直す。
+ * RSS と Atom を、取りに行って、読む。
  *
  * 使う人が「必ず読むページ」に RSS の URL を貼ったとき、拡張機能は窓を開かずに、ここで直接読む。
  * 窓を開くより速く、記事ごとの日時が正確で、使う人の画面にも何も出ない。
+ *
+ * ここでやるのは、読むことだけ。どの記事を紙面の候補にするか、どの記事を AI に渡すか、AI に渡す HTML は、
+ * agent-core が決める（feed-plan.ts）。そこは枠と、覚えている見出しを知っていて、Chrome の外で試せるから。
+ * だから、古い記事もここでは捨てない。新しい記事の少ないセクションの、席を埋めるのに要る。
  *
  * chrome.* も node:* も読み込まない。拡張機能の裏側（lib/scraper.ts）と、harness（node-bridge.ts）の両方が使う。
  * 拡張機能の裏側（service worker）には、ブラウザの XML を読む機能（DOMParser）が無い。
@@ -11,41 +15,22 @@
  * htmlparser2 にも RSS を読む関数（parseFeed）がある。使わないのは、Atom で、記事のリンクではなく
  * フィード自身のリンク（rel="self"）を拾うことがあり、日時も「出した日」ではなく「直した日」を取るから。
  */
-import { FRESH_DAYS, isTooOld, type CatalogItem, type ScrapedPage } from '@gogai/agent-core';
+import type { Feed, FeedItem } from '@gogai/agent-core';
 import { DomUtils, parseDocument } from 'htmlparser2';
 
 import { looksLikePerson } from './page-items';
 
 type Element = ReturnType<typeof DomUtils.getElementsByTagName>[number];
 
-export interface FeedItem {
-  title: string;
-  /** 記事そのものの URL。http か https だけ。 */
-  link: string;
-  /** 出した日時。世界標準時の ISO の形（2026-11-18T09:00:00.000Z）。フィードに無ければ、無し。 */
-  date?: string;
-  author?: string;
-  /** 本文の始めの方を、字だけにしたもの。 */
-  summary?: string;
-  /** 記事の絵（https だけ）。紙面で記事の横に小さく出す。AI には渡さない。 */
-  image?: string;
-}
+// フィードと記事の形は、agent-core が持つ（types.ts）。読む側（ここ）と、絞る側（feed-plan.ts）が、同じ形を使う。
+export type { Feed, FeedItem };
 
-export interface Feed {
-  title: string;
-  /** フィードが指している、サイトのページ。 */
-  site?: string;
-  /** 新しい順。 */
-  items: FeedItem[];
-}
-
-/** 1つのフィードから渡す記事の数。新しい順に、ここまで。 */
-export const MAX_FEED_ITEMS = 30;
 /**
- * 全部のフィードを合わせて、AI に渡す記事の数。料金が増えすぎないように。
- * 記事1つは500字ほど（本物のフィード6本で測った）。100件で、掃除したページ3枚ほど。
+ * 1つのフィードから読む記事の数。新しい順に、ここまで。
+ * AI に渡す数ではない。渡す数は、agent-core が別に決める（feed-plan.ts）。
+ * 減らしても、速くも安くもならない（全部読んで並べてから切るので）。窓の余裕が減るだけ。
  */
-export const MAX_FEED_ARTICLES = 100;
+export const MAX_FEED_ITEMS = 30;
 /** 記事1つの「ひとこと」の長さ（字数）。本文まるごとは渡さない。 */
 export const MAX_SUMMARY_CHARS = 300;
 /** 取りに行って、待つ長さ。 */
@@ -230,7 +215,7 @@ export function parseFeed(xml: string, feedUrl: string): Feed | null {
       ...(date ? { date } : {}),
       ...(author ? { author } : {}),
       ...(summary ? { summary: clip(summary, MAX_SUMMARY_CHARS) } : {}),
-      ...(image ? { image } : {}),
+      ...(image ? { image, ...(looksLikePerson(image) ? { person: true } : {}) } : {}),
     });
   }
 
@@ -247,98 +232,28 @@ export function parseFeed(xml: string, feedUrl: string): Feed | null {
   };
 }
 
-/** HTML の字と、属性の値に入れてよい形にする。 */
-const esc = (s: string) =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
 /**
- * エージェントに渡す HTML。記事1つが <article> 1つ。題のリンク、<time datetime>、ひとこと。
- * 投稿と同じ部品（article と time）を使う。どれが新しいかは、号外が日時で決める（agent-core の page-model.ts）。
- * 字は全部、こちらで書き直してから入れる。フィードに書いてあったタグは、1つも通さない。
- * cut は、号外が先に抜いた記事の数。old は古すぎた記事、over は記事の数の上限（MAX_FEED_ARTICLES）を超えた分。
- * 空に見えるフィードや、記事の少ないフィードを、読めなかったと取り違えないように書く。
- */
-export function feedToHtml(feed: Feed, feedUrl: string, cut: { old?: number; over?: number } = {}): string {
-  const lines = [
-    `<h1>${esc(feed.title)}</h1>`,
-    `<p>フィード（RSS か Atom）。号外が ${esc(feedUrl)} から直接読んだ。記事1つが article 1つで、新しい順。</p>`,
-  ];
-  if (feed.site) lines.push(`<p>サイト：<a href="${esc(feed.site)}">${esc(feed.site)}</a></p>`);
-  if (cut.old) lines.push(`<p>${FRESH_DAYS}日より古い記事は、紙面に載せられないので、号外が先に抜いた（${cut.old}件）。</p>`);
-  if (cut.over) lines.push(`<p>全部のフィードで記事が多いので、号外が新しい方から${feed.items.length}件だけ渡した（${cut.over}件を抜いた）。</p>`);
-  if (feed.items.length === 0) lines.push('<p>記事が1つも無い。</p>');
-  for (const item of feed.items) {
-    lines.push('<article>', `<h2><a href="${esc(item.link)}">${esc(item.title)}</a></h2>`);
-    if (item.date) lines.push(`<time datetime="${esc(item.date)}">${esc(item.date)}</time>`);
-    if (item.author) lines.push(`<p>書いた人：${esc(item.author)}</p>`);
-    if (item.summary) lines.push(`<p>${esc(item.summary)}</p>`);
-    lines.push('</article>');
-  }
-  return lines.join('\n');
-}
-
-/** 紙面を組み立てるときの、記事の事実（URL、日時、絵）。 */
-export function feedItems(feed: Feed): CatalogItem[] {
-  return feed.items.map((item) => ({
-    url: item.link,
-    ...(item.date ? { date: item.date } : {}),
-    ...(item.image ? { image: item.image, ...(looksLikePerson(item.image) ? { person: true } : {}) } : {}),
-  }));
-}
-
-/**
- * 記事を、全部のフィードを合わせて max 件までにする。各フィードから、新しい順に1件ずつ順に取る。
- * 新しい記事の多いフィード（月曜の会社のブログなど）が、ほかのフィードの分まで取らないように。
- */
-export function shareArticles(feeds: Feed[], max = MAX_FEED_ARTICLES): Feed[] {
-  const keep = feeds.map(() => 0);
-  let total = 0;
-  for (let round = 0; total < max; round++) {
-    let took = false;
-    for (const [i, feed] of feeds.entries()) {
-      if (total < max && round < feed.items.length) {
-        keep[i]! += 1;
-        total += 1;
-        took = true;
-      }
-    }
-    if (!took) break;
-  }
-  return feeds.map((feed, i) => ({ ...feed, items: feed.items.slice(0, keep[i]) }));
-}
-
-/**
- * 読んでみた結果を、AI に渡すページにする。記事は、全部のフィードを合わせて MAX_FEED_ARTICLES 件まで（shareArticles）。
- * フィードでなかった URL は rest で返す。呼んだ側が、ブラウザで開く。
+ * 読んでみた結果を、3つに分ける。読めたフィード、読めなかったもの、フィードでなかった URL（rest）。
+ * rest は、呼んだ側が、あとでブラウザで開く。
  * 拡張機能の裏側（lib/scraper.ts）と harness（node-bridge.ts）が、取り方だけ変えて、同じようにここを通る。
  */
-export function feedPages(read: Array<{ url: string; result: FeedFetch }>): {
-  pages: Array<ScrapedPage & { finalUrl: string }>;
+export function sortFeedReads(read: Array<{ url: string; result: FeedFetch }>): {
+  feeds: Array<{ url: string; finalUrl: string; feed: Feed }>;
   failed: Array<{ url: string; reason: string }>;
   rest: string[];
 } {
-  const feeds = read.flatMap(({ url, result }) => (result.kind === 'feed' ? [{ url, ...result }] : []));
-  const shared = shareArticles(feeds.map((f) => f.feed));
   return {
-    pages: feeds.map((f, i) => {
-      const feed = shared[i]!;
-      return {
-        url: f.url,
-        finalUrl: f.finalUrl,
-        title: feed.title,
-        html: feedToHtml(feed, f.finalUrl, { old: f.removedOld, over: f.feed.items.length - feed.items.length }),
-        kind: 'feed' as const,
-        items: feedItems(feed),
-      };
-    }),
+    feeds: read.flatMap(({ url, result }) =>
+      result.kind === 'feed' ? [{ url, finalUrl: result.finalUrl, feed: result.feed }] : [],
+    ),
     failed: read.flatMap(({ url, result }) => (result.kind === 'failed' ? [{ url, reason: result.reason }] : [])),
     rest: read.flatMap(({ url, result }) => (result.kind === 'page' ? [url] : [])),
   };
 }
 
 export type FeedFetch =
-  /** RSS か Atom だった。古すぎる記事を抜いたフィードと、抜いた数を返す。HTML に直すのは feedPages。 */
-  | { kind: 'feed'; finalUrl: string; feed: Feed; removedOld: number }
+  /** RSS か Atom だった。読めた記事を、そのまま返す。古い記事も捨てない。 */
+  | { kind: 'feed'; finalUrl: string; feed: Feed }
   /** RSS ではなかった（か、分からなかった）。ブラウザで、ページとして開く。 */
   | { kind: 'page' }
   /** 自分で RSS だと名乗ったのに、読めなかった。ブラウザでは開かない。 */
@@ -392,15 +307,8 @@ function decode(bytes: Uint8Array, contentType: string): string {
  * クッキーは送らない（credentials: 'omit'）。RSS は、ふつうログインしなくても読める。
  * ログインしないと見えないページ（SNS のリストなど）は、ここでは RSS ではないと分かるだけで、
  * 中身はブラウザが、ログインした状態で開いて読む。
- *
- * 紙面に載せられないほど古い記事（isTooOld）は、AI に渡す前にここで抜く。AI が選んでから号外が捨てると、
- * そのぶん AI の枠が無駄になる。日時の無い記事は、古いか分からないので残す。
  */
-export async function fetchFeed(
-  url: string,
-  fetchFn: Fetch = (u, init) => fetch(u, init),
-  now: Date = new Date(),
-): Promise<FeedFetch> {
+export async function fetchFeed(url: string, fetchFn: Fetch = (u, init) => fetch(u, init)): Promise<FeedFetch> {
   let res: Response;
   try {
     res = await fetchFn(url, {
@@ -436,6 +344,5 @@ export async function fetchFeed(
   if (!feed) {
     return saysFeed ? { kind: 'failed', reason: 'feed: not a readable RSS or Atom document' } : { kind: 'page' };
   }
-  const recent: Feed = { ...feed, items: feed.items.filter((item) => !isTooOld(item.date, now)) };
-  return { kind: 'feed', finalUrl, feed: recent, removedOld: feed.items.length - recent.items.length };
+  return { kind: 'feed', finalUrl, feed };
 }

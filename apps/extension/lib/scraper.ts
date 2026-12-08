@@ -1,7 +1,7 @@
-import { isPrivateAddress, type BrowserBridge, type ScrapedPage } from "@gogai/agent-core";
+import { isPrivateAddress, type BrowserBridge, type ReadFeed, type ScrapedPage } from "@gogai/agent-core";
 
 import { cleanHtmlForLLM } from "./clean-html";
-import { feedPages, fetchFeed } from "./feed";
+import { fetchFeed, sortFeedReads } from "./feed";
 import { itemsFromHtml } from "./page-items";
 
 type ScrapeReport = Awaited<ReturnType<BrowserBridge["getPageHtml"]>>;
@@ -301,14 +301,15 @@ export async function scrapeUrls(
 
 /**
  * 使う人が「必ず読むページ」に貼った URL を、まず RSS として読んでみる（lib/feed.ts）。窓は開かない。
- * AI が始める前に、号外（agent-core の orchestrator.ts）が呼ぶ。記事は、全部のフィードを合わせて100件まで。
+ * AI が始める前に、号外（agent-core の orchestrator.ts）が呼ぶ。返すのは、読めたフィードそのもの。
+ * どの記事を AI に渡すかは、呼んだ側が決める（agent-core の feed-plan.ts）。
  * RSS でなかった URL は rest で返す。呼んだ側が、あとでブラウザで開く。
  *
  * ページと同じく、どのアドレスから届いたかを見る。外向きの名前が家の中のアドレスを指していたら、
  * orchestrator が、送る前に捨てる（止める場所3）。拡張機能が自分で取りに行く分は、タブではなく
  * 裏側（tabId -1）の通信として見える。上の、API のアドレスを覚える仕組みと同じ見え方。
  */
-export async function readFeeds(urls: string[]): Promise<ScrapeReport & { rest: string[] }> {
+export async function readFeeds(urls: string[]): ReturnType<BrowserBridge["readFeeds"]> {
   // 着いた URL ごとの、つないだアドレス。転送されたら、最後に着いた先で見る。
   const addresses = new Map<string, string | undefined>();
   const recordAddress = (details: { url: string; ip?: string }) => {
@@ -324,16 +325,16 @@ export async function readFeeds(urls: string[]): Promise<ScrapeReport & { rest: 
 
   try {
     const results = await Promise.all(urls.map((url) => fetchFeed(url)));
-    const read = feedPages(urls.map((url, i) => ({ url, result: results[i]! })));
-    const pages: ScrapedPage[] = [];
-    for (const page of read.pages) {
+    const read = sortFeedReads(urls.map((url, i) => ({ url, result: results[i]! })));
+    const feeds: ReadFeed[] = [];
+    for (const feed of read.feeds) {
       // 「どこから届いたか」の知らせは、取り終わるより少し遅れて届くことがある。少しだけ待つ。
-      for (let n = 0; direct && n < 10 && !addresses.has(page.finalUrl); n++) {
+      for (let n = 0; direct && n < 10 && !addresses.has(feed.finalUrl); n++) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      pages.push({ ...page, ip: addresses.get(page.finalUrl) });
+      feeds.push({ ...feed, ip: addresses.get(feed.finalUrl) });
     }
-    return { pages, failed: read.failed, rest: read.rest };
+    return { feeds, failed: read.failed, rest: read.rest };
   } finally {
     browser.webRequest.onResponseStarted.removeListener(recordAddress);
   }
