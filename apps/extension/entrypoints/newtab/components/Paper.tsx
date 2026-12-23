@@ -117,16 +117,16 @@ function Quiz({ quiz, iconFor }: { quiz: QuizEntry; iconFor: IconFor }) {
 export function Paper({ page, iconFor }: { page: PageModel; iconFor: IconFor }) {
   return (
     <div className="paper">
-      {page.top.length > 0 && (
-        <section className="paper-top" aria-labelledby="paper-top">
-          <h2 id="paper-top">今日の{page.top.length}本</h2>
-          <ol>
-            {page.top.map((entry) => (
-              <Entry key={entry.url} entry={entry} iconFor={iconFor} withSite builtAt={page.builtAt} />
-            ))}
-          </ol>
-        </section>
-      )}
+      {/* 選べる記事が1本も無い日も、この段は残す。消すと、下の棚が全部、上に動く。 */}
+      <section className="paper-top" aria-labelledby="paper-top">
+        <h2 id="paper-top">今日の{page.top.length || 3}本</h2>
+        <ol>
+          {page.top.map((entry) => (
+            <Entry key={entry.url} entry={entry} iconFor={iconFor} withSite builtAt={page.builtAt} />
+          ))}
+          {page.top.length === 0 && <li className="paper-none">今日は、選べる新しい記事がありませんでした。</li>}
+        </ol>
+      </section>
 
       <div className="paper-cols">
         {page.sections.map((section) => (

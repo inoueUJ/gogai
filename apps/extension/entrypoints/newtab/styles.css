@@ -301,8 +301,23 @@ body {
   font-size: 13px;
   color: var(--sub);
 }
+.entry-meta > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entry-meta time {
+  flex: none;
+}
 .entry-meta span + time::before {
   content: " ・ ";
+  white-space: pre;
+}
+/* 決めた行数で切る。行数は、今日の3本と棚で違うので、それぞれの所で決める。 */
+.headline {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 /*
  * 前の日までに載せた記事と、古い記事。新しい記事が足りない席を埋めている。
@@ -351,22 +366,49 @@ body {
   height: 16px;
 }
 
-/* 今日の3本：列をまたぐ帯。下に罫線。 */
+/* 紙面の柱。6本。今日の3本も、棚も、クイズも、同じ柱に乗る。 */
+.paper-top ol,
+.paper-cols,
+.paper-quiz {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  column-gap: 24px;
+}
+
+/*
+ * 今日の3本：1本が、柱2本ぶん。下に罫線。
+ * 1本の高さは、ここで決める（見出し2行と、小さな字1行）。見出しの長さが変わっても、下の棚は動かない。
+ */
 .paper-top {
-  padding-bottom: 14px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--rule);
 }
-.paper-top ol {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 0 40px;
+.paper-top h2 {
+  padding: 14px 0 16px;
+  line-height: 24px;
 }
-.paper-top .entry-body {
+.paper-top ol {
+  grid-auto-rows: 66px;
+  row-gap: 14px;
+}
+.paper-top .entry {
+  grid-column: span 2;
+  padding: 0;
+}
+.paper-top .headline {
+  -webkit-line-clamp: 2;
   font-size: 16px;
   font-weight: 600;
+  line-height: 23px;
 }
 .paper-top .entry-meta {
-  font-weight: 400;
+  display: flex;
+  line-height: 18px;
+}
+/* 新しい記事が1本も無い日のひとこと。 */
+.paper-none {
+  grid-column: 1 / -1;
+  color: var(--sub);
 }
 
 /*
@@ -374,11 +416,6 @@ body {
  * 縦は出どころ、横は並び順。左端の記事だけを上から下へ読めば、どの出どころの先頭の記事も分かる。
  * 記事1本の高さは、中身ではなく、ここで決める（絵の行と、見出し3行）。見出しの長さが変わっても、下の段は動かない。
  */
-.paper-cols {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  column-gap: 24px;
-}
 .paper-sec {
   grid-column: 1 / -1;
   display: grid;
@@ -403,7 +440,8 @@ body {
   width: 16px;
   height: 16px;
 }
-.paper-sec ul {
+.paper-sec ul,
+.paper-quiz ol {
   grid-column: 2 / -1;
   display: grid;
   grid-template-columns: subgrid;
@@ -426,10 +464,7 @@ body {
 }
 .paper-sec .headline {
   grid-area: 2 / 1 / auto / -1;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  overflow: hidden;
   font-size: 14px;
   line-height: 20px;
 }
@@ -442,57 +477,42 @@ body {
 }
 .paper-sec .entry-meta > * {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .paper-sec .entry-meta span + time::before {
   content: none;
 }
-/* 幅が足りないとき。名前を上に出して、記事を左端から並べ、入らない分は折り返す。 */
-@media (max-width: 1339px) {
-  .paper-cols,
-  .paper-sec {
-    display: block;
-  }
-  .paper-sec h3 {
-    flex-direction: row-reverse;
-    align-items: center;
-    padding-bottom: 10px;
-  }
-  .paper-sec ul {
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-    gap: 12px 24px;
-  }
-}
 
-/* クイズ：一番下。答えは押すと開く。 */
+/* クイズ：一番下。棚と同じく、左の柱に題、右の5本の柱に問い。答えは押すと開く。 */
 .paper-quiz {
-  margin-top: 8px;
+  padding-top: 16px;
   border-top: 1px solid var(--rule);
 }
-.paper-quiz ol {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 8px 40px;
+.paper-quiz h2 {
+  padding: 0;
+  font-size: 15px;
+  line-height: 20px;
 }
-.quiz-item {
-  padding: 12px 0;
+.paper-quiz ol {
+  row-gap: 24px;
 }
 .quiz-item .source {
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 0;
+  font-size: 12px;
+  line-height: 20px;
 }
 .quiz-item .source-icon {
   width: 16px;
   height: 16px;
 }
 .quiz-q {
-  margin: 6px 0 10px;
-  font-size: 15px;
+  min-height: 60px; /* 3行ぶん。問いの長さが違っても、ボタンが横にそろう。 */
+  margin: 5px 0 10px;
+  font-size: 14px;
   font-weight: 600;
+  line-height: 20px;
 }
 .quiz-a {
   margin: 10px 0 0;
@@ -501,6 +521,33 @@ body {
 .quiz-a a {
   font-size: 14px;
   text-decoration: underline;
+}
+/* 幅が足りないとき。名前を上に出して、記事を左端から並べ、入らない分は折り返す。 */
+@media (max-width: 1339px) {
+  .paper-cols,
+  .paper-sec,
+  .paper-quiz {
+    display: block;
+  }
+  .paper-sec h3 {
+    flex-direction: row-reverse;
+    align-items: center;
+    padding-bottom: 10px;
+  }
+  .paper-quiz h2 {
+    padding-bottom: 10px;
+  }
+  .paper-sec ul,
+  .paper-quiz ol {
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 12px 24px;
+  }
+  .paper-top ol {
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  }
+  .paper-top .entry {
+    grid-column: auto;
+  }
 }
 @media (max-width: 860px) {
   .paper {

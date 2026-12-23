@@ -92,7 +92,7 @@ describe("Paper with a group", () => {
   });
 
   test("inside a group each article says which site it came from; in a site's own section it does not", () => {
-    const [group, own] = groupHtml.split("</section>");
+    const [, group, own] = groupHtml.split("</section>");
     expect(group).toContain('<div class="entry-meta"><span>フィード</span></div>');
     expect(group).toContain('<div class="entry-meta"><span>ソーシャル ・ Aさん</span></div>');
     expect(own).toContain('<div class="entry-meta"><span>Aさん</span></div>');
@@ -131,7 +131,7 @@ describe("Paper with articles that fill the empty seats", () => {
   };
   // 属性の名前の大文字と小文字は、描く道具が決める。小文字にそろえて比べる。
   const filledHtml = renderToStaticMarkup(createElement(Paper, { page: filled, iconFor: (url: string) => `icon:${url}` })).toLowerCase();
-  const [own, group] = filledHtml.split("</section>");
+  const [top, own, group] = filledHtml.split("</section>");
   const time = (iso: string, text: string) => `<time datetime="${iso.toLowerCase()}">${text}</time>`;
 
   test("nothing is folded away: every article of the section is on the page", () => {
@@ -149,6 +149,12 @@ describe("Paper with articles that fill the empty seats", () => {
   test("a date from another year shows the year; a past article without a date shows no date", () => {
     expect(own).toContain(time(LAST_YEAR, "2025年12月4日"));
     expect(own!.match(/<time /g)).toHaveLength(3);
+  });
+
+  test("when no article can be picked for the top, its row stays on the page and says so", () => {
+    expect(top).toContain('<h2 id="paper-top">今日の3本</h2>');
+    expect(top).toContain("今日は、選べる新しい記事がありませんでした。");
+    expect(html).not.toContain("今日は、選べる新しい記事がありませんでした。");
   });
 
   test("the date comes after the site and the person", () => {
