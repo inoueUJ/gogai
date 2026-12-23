@@ -10,6 +10,7 @@
  *   5b. 前の形のページしか無いときは、作る画面が出る。その画面の帯からも、設定を開ける。
  *   6. 保存してある紙面を、拡張機能が自分で描く（枠は使わない）。上から今日の3本、サイトごとのセクション、クイズ。
  *      リンクは http と https だけ。セクションの見出しに、サイトのアイコン（favicon の権限が本物）。クイズの答えは押すと開く。
+ *   6b. 見出しが1字でも200字でも、紙面の段の高さが変わらない。だから、下の段が毎日同じ場所にある。
  *   7. 帯の検索窓が出ていて、chrome.search を呼べる（search の権限が本物）。リンクは、名前の付いたアイコン。
  *      「作り直す」は帯ではなく、紙面の上にある。
  *   8. 設定の「必ず読むページ」が、書いている途中から、読む行と読まない行を出す。
@@ -370,6 +371,31 @@ try {
     "an article that fills an empty seat is on the page with the rest, dimmed, with its date",
     paper !== null && paper.rows === 3 && paper.past === 1 && /\d+月\d+日/.test(paper.pastDate) && paper.dimmed,
     paper ? `行=${paper.rows} 薄い記事=${paper.past} 日付=${paper.pastDate} 色が違う=${paper.dimmed}` : undefined,
+  );
+
+  // ---- 6b. 見出しの長さで、段の高さが変わらない -----------------------------------
+  // 6本の柱になる幅にする（それより狭い窓では、記事を折り返す）。紙面の写しの見出しを入れ替えて、測る。
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1470, height: 900, deviceScaleFactor: 1, mobile: false });
+  const heights = JSON.parse(
+    await page.evaluate<string>(`
+      (() => {
+        const paper = document.querySelector(".paper");
+        const heightsWith = (headline) => {
+          const copy = paper.parentElement.appendChild(paper.cloneNode(true));
+          for (const body of copy.querySelectorAll(".entry-body")) body.firstElementChild.textContent = headline;
+          const heights = [...copy.querySelectorAll(".paper-sec")].map((el) => Math.round(el.getBoundingClientRect().height));
+          copy.remove();
+          return heights;
+        };
+        return JSON.stringify({ short: heightsWith("字"), long: heightsWith("長い見出し".repeat(40)) });
+      })()
+    `),
+  ) as { short: number[]; long: number[] };
+  await page.send("Emulation.clearDeviceMetricsOverride");
+  check(
+    "a row is as tall with a one-letter headline as with a very long one, so the rows below stay put",
+    heights.short.length > 0 && heights.short.join() === heights.long.join(),
+    `1字=${heights.short.join("、")}px 200字=${heights.long.join("、")}px`,
   );
 
   // ---- 7. 帯（検索窓）と、紙面の上の「作り直す」 -----------------------------------
