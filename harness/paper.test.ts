@@ -93,9 +93,9 @@ describe("Paper with a group", () => {
 
   test("inside a group each article says which site it came from; in a site's own section it does not", () => {
     const [group, own] = groupHtml.split("</section>");
-    expect(group).toContain('<div class="entry-meta">フィード</div>');
-    expect(group).toContain('<div class="entry-meta">ソーシャル ・ Aさん</div>');
-    expect(own).toContain('<div class="entry-meta">Aさん</div>');
+    expect(group).toContain('<div class="entry-meta"><span>フィード</span></div>');
+    expect(group).toContain('<div class="entry-meta"><span>ソーシャル ・ Aさん</span></div>');
+    expect(own).toContain('<div class="entry-meta"><span>Aさん</span></div>');
   });
 });
 
@@ -139,20 +139,20 @@ describe("Paper with articles that fill the empty seats", () => {
     expect(filledHtml).not.toContain("<details");
   });
 
-  test("a past article is marked, so it can be shown dimmed, and it shows its date; a new one does neither", () => {
+  test("a past article is marked, so it can be shown dimmed; a new one is not, and both show their dates", () => {
     expect(own!.match(/<li class="entry past">/g)).toHaveLength(3);
     expect(own!.match(/<li class="entry">/g)).toHaveLength(1);
     expect(own).toContain(`<div class="entry-meta">${time(OLD, "11月10日")}</div>`);
-    expect(own).not.toContain(NEW.toLowerCase());
+    expect(own).toContain(`<div class="entry-meta">${time(NEW, "11月22日")}</div>`);
   });
 
   test("a date from another year shows the year; a past article without a date shows no date", () => {
     expect(own).toContain(time(LAST_YEAR, "2025年12月4日"));
-    expect(own!.match(/<time /g)).toHaveLength(2);
+    expect(own!.match(/<time /g)).toHaveLength(3);
   });
 
   test("the date comes after the site and the person", () => {
-    expect(group).toContain(`<div class="entry-meta">ソーシャル ・ aさん ・ ${time(OLD, "11月10日")}</div>`);
+    expect(group).toContain(`<div class="entry-meta"><span>ソーシャル ・ aさん</span>${time(OLD, "11月10日")}</div>`);
   });
 
   test("a date that cannot be read is shown as nothing", () => {

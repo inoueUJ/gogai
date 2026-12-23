@@ -207,7 +207,7 @@ body {
 }
 .sec-head {
   width: 100%;
-  max-width: 1280px;
+  max-width: 1440px;
   margin: 0 auto;
   padding: 20px 40px 0;
   box-sizing: border-box;
@@ -253,13 +253,15 @@ body {
 /*
  * ---- 紙面（components/Paper.tsx） ----
  * 新聞と同じ考え方。組み方は毎日同じで、変わるのは記事だけ。区切るのは罫線で、カードも影も使わない。
- * 上から「今日の3本」、サイトごとのセクション（幅があれば3列）、クイズ。
+ * 上から「今日の3本」、棚（1つの出どころが、横1段）、クイズ。
  */
 .paper {
-  max-width: 1280px;
+  width: 100%; /* .sec は縦の flex。決めないと、見出しが短い日に、紙面ごと細くなる。 */
+  max-width: 1440px;
   margin: 0 auto;
   padding: 0 40px 64px;
   box-sizing: border-box;
+  overflow-wrap: anywhere; /* 切れ目の無い長い名前や URL が、隣の柱にはみ出さないように。 */
 }
 .paper h2 {
   margin: 0;
@@ -298,6 +300,9 @@ body {
   margin-top: 2px;
   font-size: 13px;
   color: var(--sub);
+}
+.entry-meta span + time::before {
+  content: " ・ ";
 }
 /*
  * 前の日までに載せた記事と、古い記事。新しい記事が足りない席を埋めている。
@@ -364,25 +369,101 @@ body {
   font-weight: 400;
 }
 
-/* セクション：サイトごと。上から下へ読んで、次の列へ進む。列の途中で切らない。 */
+/*
+ * 棚：1つの出どころ（サイトか枠）が、横1段。左の柱に名前、右の5本の柱に記事。
+ * 縦は出どころ、横は並び順。左端の記事だけを上から下へ読めば、どの出どころの先頭の記事も分かる。
+ * 記事1本の高さは、中身ではなく、ここで決める（絵の行と、見出し3行）。見出しの長さが変わっても、下の段は動かない。
+ */
 .paper-cols {
-  columns: 3 300px;
-  column-gap: 40px;
-  padding-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  column-gap: 24px;
 }
 .paper-sec {
-  break-inside: avoid;
-  padding-bottom: 16px;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  padding: 13px 0 11px;
+}
+.paper-sec + .paper-sec {
+  border-top: 1px solid var(--rule);
 }
 .paper-sec h3 {
   display: flex;
-  align-items: center;
+  flex-direction: column-reverse; /* 名前の下に、アイコン。 */
+  align-items: flex-start;
+  justify-content: flex-end;
   gap: 8px;
   margin: 0;
-  padding: 16px 0 8px;
-  border-bottom: 1px solid var(--rule);
   font-size: 15px;
   font-weight: 700;
+  line-height: 20px;
+}
+.paper-sec h3 .source-icon {
+  width: 16px;
+  height: 16px;
+}
+.paper-sec ul {
+  grid-column: 2 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+}
+.paper-sec .entry {
+  display: grid;
+  grid-template: 34px 60px / 34px minmax(0, 1fr);
+  gap: 7px 10px;
+  padding: 0;
+}
+.paper-sec .entry-body {
+  display: contents; /* 見出しと小さな字を、記事の升目に直に置く。 */
+}
+.paper-sec .thumb {
+  width: 34px;
+  height: 34px;
+}
+.paper-sec .thumb.icon {
+  padding: 7px;
+}
+.paper-sec .headline {
+  grid-area: 2 / 1 / auto / -1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 20px;
+}
+.paper-sec .entry-meta {
+  grid-area: 1 / 2;
+  align-self: center;
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+.paper-sec .entry-meta > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.paper-sec .entry-meta span + time::before {
+  content: none;
+}
+/* 幅が足りないとき。名前を上に出して、記事を左端から並べ、入らない分は折り返す。 */
+@media (max-width: 1339px) {
+  .paper-cols,
+  .paper-sec {
+    display: block;
+  }
+  .paper-sec h3 {
+    flex-direction: row-reverse;
+    align-items: center;
+    padding-bottom: 10px;
+  }
+  .paper-sec ul {
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 12px 24px;
+  }
 }
 
 /* クイズ：一番下。答えは押すと開く。 */

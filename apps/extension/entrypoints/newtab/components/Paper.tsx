@@ -64,18 +64,26 @@ function Entry({
 }) {
   // 出どころを示す小さな字。今日の3本と、枠のセクションでは、どのサイトから来たか。投稿では、誰が言ったか。
   const meta = [withSite ? entry.siteName : "", entry.who ?? ""].filter(Boolean).join(" ・ ");
-  // 前の日までに載せた記事と、古い記事（past）は、新しい記事が足りない席を埋めている。
-  // 薄くして、日付を出す。折りたたまない。どのセクションにも、同じ数の行が見えるように。
-  const when = entry.past && entry.date ? entryDate(entry.date, builtAt) : "";
+  // 日付は、分かる記事には、いつも出す。棚では、絵の横の同じ場所に、どの記事も同じ字が並ぶ。
+  const when = entry.date ? entryDate(entry.date, builtAt) : "";
+  // 前の日までに載せた記事と、古い記事（past）は、新しい記事が足りない席を埋めている。薄くする。折りたたまない。
   return (
     <li className={entry.past ? "entry past" : "entry"}>
       <Thumb entry={entry} iconFor={iconFor} />
       <div className="entry-body">
-        {isWebUrl(entry.url) ? <a href={entry.url}>{entry.headline}</a> : <span>{entry.headline}</span>}
+        {/* 棚では、見出しは3行まで。切れた続きは、マウスを乗せると出る（title）。 */}
+        {isWebUrl(entry.url) ? (
+          <a className="headline" href={entry.url} title={entry.headline}>
+            {entry.headline}
+          </a>
+        ) : (
+          <span className="headline" title={entry.headline}>
+            {entry.headline}
+          </span>
+        )}
         {(meta || when) && (
           <div className="entry-meta">
-            {meta}
-            {meta && when ? " ・ " : ""}
+            {meta && <span>{meta}</span>}
             {when && <time dateTime={entry.date}>{when}</time>}
           </div>
         )}
