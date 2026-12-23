@@ -1,5 +1,6 @@
-import { dayNumber, localDay, urlKey, type AgentPage, type KnownHeadlines, type PageSource } from './page-model';
+import { dayNumber, localDay, urlKey, type AgentPage, type KeptPosts, type KnownHeadlines, type PageSource } from './page-model';
 import { canonicalUrl } from './pinned';
+import type { CatalogItem } from './types';
 
 /**
  * 見出しの記憶。AI がフィードの記事に書いた日本語の見出しを、号外が覚えておく。
@@ -9,10 +10,13 @@ import { canonicalUrl } from './pinned';
  *   覚えておけば、AI に渡すのは「まだ見出しの無い記事」だけで済む（feed-plan.ts）。
  * - きのうと同じ記事には、きのうと同じ見出しが出る。「前に見た記事だ」と、ひと目で分かる。
  *
+ * 必ず読むページ（SNS のリストなど）の投稿も、同じ所に覚える。フィードと違い、投稿は流れてページから消えるので、
+ * 見出しだけでなく、URL と絵も覚える（post）。新しい投稿の少ない日に、紙面の席を埋めるため。
+ *
  * 「載せた日の記録」（page-model.ts の shownHistory）とは、別に持つ。
  * あちらは「紙面に出したか」、こちらは「見出しを書いてあるか」。見出しを書いたが、席が無くて出なかった記事がある。
  *
- * 覚える単位は、セクションでも枠でもなく、出どころ（貼ったフィードの URL）。
+ * 覚える単位は、セクションでも枠でもなく、出どころ（貼ったフィードかページの URL）。
  * 枠を作り直しても、札を並べ替えても、見出しは残る。
  *
  * ここは計算だけ。chrome も node:* も読み込まないので、Chrome の外で試せる。
@@ -31,6 +35,8 @@ export interface RememberedHeadline {
   day: string;
   /** 記事の日時。新しい30件を選ぶときに使う。 */
   date?: string;
+  /** フィードでないページの投稿だけ。ページから消えたあとも、紙面に出すための事実。 */
+  post?: Pick<CatalogItem, 'url' | 'image' | 'person'>;
 }
 
 export interface HeadlineSource {
@@ -45,6 +51,17 @@ export type HeadlineMemory = Record<string, HeadlineSource>;
 
 const isDay = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 
+/** 保存してあった投稿の事実。http と https の URL だけを通す。 */
+function readPost(value: unknown): RememberedHeadline['post'] {
+  const { url, image, person } = (value ?? {}) as Partial<CatalogItem>;
+  if (typeof url !== 'string' || !urlKey(url)) return undefined;
+  return {
+    url,
+    ...(typeof image === 'string' && image.startsWith('https://') ? { image } : {}),
+    ...(person === true ? { person } : {}),
+  };
+}
+
 /** 保存してあったもの。形が崩れている所は、無いものとして扱う。 */
 export function readHeadlines(saved: unknown): HeadlineMemory {
   const memory: HeadlineMemory = {};
@@ -54,13 +71,15 @@ export function readHeadlines(saved: unknown): HeadlineMemory {
     if (!isDay(readDay) || !items || typeof items !== 'object' || Array.isArray(items)) continue;
     const kept: HeadlineSource['items'] = {};
     for (const [key, entry] of Object.entries(items)) {
-      const { headline, who, day, date } = (entry ?? {}) as Partial<RememberedHeadline>;
+      const { headline, who, day, date, post: savedPost } = (entry ?? {}) as Partial<RememberedHeadline>;
       if (typeof headline !== 'string' || !headline || !isDay(day)) continue;
+      const post = readPost(savedPost);
       kept[key] = {
         headline,
         ...(typeof who === 'string' && who ? { who } : {}),
         day,
         ...(typeof date === 'string' && date ? { date } : {}),
+        ...(post ? { post } : {}),
       };
     }
     memory[sourceUrl] = { readDay, items: kept };
@@ -81,6 +100,15 @@ export function headlineLookup(memory: HeadlineMemory): KnownHeadlines {
   return (sourceUrl, key) => rememberedHeadline(memory, sourceUrl, key);
 }
 
+/** 紙面を組み立てる所（page-model.ts）に渡す、覚えている投稿の引き方。 */
+export function keptPosts(memory: HeadlineMemory): KeptPosts {
+  return (sourceUrl) => {
+    const sourceKey = canonicalUrl(sourceUrl);
+    const source = Object.hasOwn(memory, sourceKey) ? memory[sourceKey] : undefined;
+    return Object.values(source?.items ?? {}).flatMap(({ post, date }) => (post && date ? [{ ...post, date }] : []));
+  };
+}
+
 /**
  * 前の日までに、見出しを書いてあるか。書いてあれば、今日はもう AI に渡さない。
  *
@@ -98,6 +126,7 @@ export function headlinedBefore(entry: RememberedHeadline | undefined, now: Date
  *
  * - 覚えるのは、AI が今日書いた見出しだけ。AI が書かなかった記事は覚えない。
  *   覚えなければ、その記事は「見出しの無い記事」のままで、次の回にもう一度 AI に渡る。
+ * - フィードでないページは、必ず読むページの、日時のある記事だけ。日時が無いと、いつの投稿かを出せず、並べられない。
  * - 出どころごとに、新しい MAX_HEADLINES_PER_SOURCE 件まで。今日の窓に入っている記事を、先に残す。
  * - HEADLINE_SOURCE_DAYS 日、読まなかった出どころは、丸ごと忘れる。
  */
@@ -119,14 +148,15 @@ export function rememberHeadlines(
   }
 
   for (const source of input.sources) {
-    if (source.kind !== 'feed') continue;
+    const feed = source.kind === 'feed';
+    if (!feed && !source.pinned) continue;
     const sourceKey = canonicalUrl(source.url);
     const items: HeadlineSource['items'] = { ...(Object.hasOwn(next, sourceKey) ? next[sourceKey]!.items : {}) };
     const inWindow = new Set<string>();
     for (const item of source.items) {
       const key = urlKey(item.url);
-      if (!key) continue;
-      inWindow.add(key);
+      if (!key || (!feed && !item.date)) continue;
+      if (feed) inWindow.add(key);
       const wrote = written.get(key);
       if (!wrote) continue;
       items[key] = {
@@ -134,8 +164,12 @@ export function rememberHeadlines(
         ...(wrote.who ? { who: wrote.who } : {}),
         day: today,
         ...(item.date ? { date: item.date } : {}),
+        ...(feed
+          ? {}
+          : { post: { url: item.url, ...(item.image ? { image: item.image } : {}), ...(item.person ? { person: true } : {}) } }),
       };
     }
+    if (!feed && !Object.keys(items).length) continue;
     // 新しい順。日時の無い記事は、見出しを書いた日で比べる。今日の窓に入っている記事は、先に残す。
     const age = (entry: RememberedHeadline) => entry.date ?? entry.day;
     const kept = Object.entries(items)

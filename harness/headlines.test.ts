@@ -4,6 +4,7 @@ import {
   MAX_HEADLINES_PER_SOURCE,
   headlineLookup,
   headlinedBefore,
+  keptPosts,
   readHeadlines,
   rememberHeadlines,
   rememberedHeadline,
@@ -44,7 +45,34 @@ describe("rememberHeadlines", () => {
     expect(rememberedHeadline(memory, FEED, "https://blog.test/b")).toBeUndefined();
   });
 
-  test("only feeds are remembered: an opened page's articles are chosen by the agent every time", () => {
+  test("a pinned page's posts are remembered with their facts, because a post scrolls off the page", () => {
+    const list: PageSource = {
+      url: "https://social.test/list", site: "social.test", title: "リスト", pinned: true,
+      items: [
+        { url: "https://social.test/p/1", date: hoursAgo(2), image: "https://pics.test/a.jpg", person: true },
+        { url: "https://social.test/p/2", date: hoursAgo(3) },
+        { url: "https://social.test/about" },
+      ],
+    };
+    const agent = wrote(
+      { url: "https://social.test/p/1", headline: "投稿1", who: "Aさん" },
+      { url: "https://social.test/about", headline: "日時が無い" },
+    );
+    const memory = rememberHeadlines(undefined, { sources: [list], agent, now });
+    const expected = [{ url: "https://social.test/p/1", image: "https://pics.test/a.jpg", person: true, date: hoursAgo(2) }];
+    expect(keptPosts(memory)("https://social.test/list/")).toEqual(expected);
+    expect(headlineLookup(memory)(list.url, "https://social.test/p/1")).toMatchObject({ headline: "投稿1", who: "Aさん" });
+    // 保存して読み直しても同じ。次の日、ページから消えていても残る。
+    const saved = readHeadlines(JSON.parse(JSON.stringify(memory)));
+    const next = rememberHeadlines(saved, { sources: [{ ...list, items: [] }], agent: wrote(), now: daysLater(1) });
+    expect(keptPosts(next)(list.url)).toEqual(expected);
+    // 履歴から選んで開いただけのページは、覚えない。
+    expect(rememberHeadlines(undefined, { sources: [{ ...list, pinned: false }], agent, now })).toEqual({});
+    // フィードの記事は、ここには出ない。
+    expect(keptPosts(rememberHeadlines(undefined, { sources, agent: wrote({ url: "https://blog.test/a", headline: "A" }), now }))(FEED)).toEqual([]);
+  });
+
+  test("an undated article of an opened page is not remembered", () => {
     const page: PageSource = { url: "https://page.test/", site: "page.test", title: "ページ", pinned: true, items: [{ url: "https://page.test/p" }] };
     const memory = rememberHeadlines(undefined, { sources: [page], agent: wrote({ url: "https://page.test/p", headline: "ページの記事" }), now });
     expect(memory).toEqual({});

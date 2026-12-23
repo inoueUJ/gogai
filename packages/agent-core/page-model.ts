@@ -16,6 +16,11 @@ import type { CatalogItem } from './types';
 
 /** 1つのセクションに出す記事の数。貼れるものを増やしたので、1つのセクションは短くした（6から5）。 */
 export const MAX_ITEMS_PER_SECTION = 5;
+/**
+ * 人の投稿が並ぶページ（SNS のリストなど）1つから、AI が書く投稿の上限。
+ * 席（MAX_ITEMS_PER_SECTION）より多いのは、余った分を号外が覚えておき、投稿の少ない日の席を埋めるため。
+ */
+export const MAX_POSTS_PER_TIMELINE = 8;
 /** 一番上に出す数。 */
 export const TOP_COUNT = 3;
 /**
@@ -23,8 +28,8 @@ export const TOP_COUNT = 3;
  * 24時間では、週末をはさんだ月曜に、会社のブログの記事（金曜に出た）が全部消えた（docs/page-design.md）。
  *
  * これを過ぎた記事は、出どころで扱いが分かれる。
- * - 開いたページの記事：載せない。
- * - フィードの記事：捨てない。新しい記事が足りないセクションの、残りの席を埋める（薄く、日付つきで出す）。
+ * - AI が履歴から選んで開いたページの記事と、日時の無い記事：載せない。
+ * - 必ず読むページの、日時のある記事（SNS の投稿など）と、フィードの記事：捨てない。新しい記事が足りないセクションの、残りの席を埋める（薄く、日付つきで出す）。
  */
 export const FRESH_DAYS = 3;
 /** 前に載せた記事を、何日分覚えておくか。初めて載せた日を知るために、FRESH_DAYS より長く覚える。 */
@@ -302,6 +307,8 @@ export interface BuildPageInput {
   previous: Map<string, number>;
   /** 号外が覚えている見出し（headlines.ts）。フィードの記事で、今日 AI が書かなかったものに使う。 */
   headlines?: KnownHeadlines;
+  /** 号外が覚えている投稿（headlines.ts）。必ず読むページで、新しい投稿が足りない席を埋める。 */
+  keptPosts?: KeptPosts;
   /** 前に作ったときの、サイトの名前（pinned-info.ts）。今日 AI が名前を書かなかったサイトに使う。 */
   names?: Record<string, string>;
   now: Date;
@@ -312,6 +319,12 @@ export interface BuildPageInput {
  * 覚え方は headlines.ts にある。ここは、引き方の形だけを決める（page-model.ts が headlines.ts を読み込まないように）。
  */
 export type KnownHeadlines = (sourceUrl: string, key: string) => { headline: string; who?: string } | undefined;
+
+/**
+ * 必ず読むページ（フィードでないもの）の URL で、前に AI が見出しを書いた投稿を引く。
+ * 投稿は、流れてページから消える。だから、見出しだけでなく、URL と日時と絵も覚えておいたものが返る。
+ */
+export type KeptPosts = (sourceUrl: string) => CatalogItem[];
 
 export interface BuiltPage {
   page: PageModel;
@@ -345,6 +358,9 @@ const largerFirst = (a: number | undefined, b: number | undefined): number =>
  * 候補（どの記事が、席を取り合うか）
  * - フィードの記事：号外が決めた窓の中の記事の全部。AI が書いたかどうかは問わない。古くても、前に載せていても、捨てない。
  * - 開いたページの記事：AI が書いたものだけ。FRESH_DAYS 日より古いものと、初めて載せた日から FRESH_DAYS 日たったものは載せない。
+ * - 必ず読むページの、日時のある記事（SNS の投稿など）：AI が今日書いたものと、前に書いて号外が覚えているもの（keptPosts）。
+ *   古くても、前に載せていても、捨てない。どの投稿に中身があるかは AI が選び、足りない席だけを号外が埋める。
+ *   AI が使える記事を1件も書かなかった回は、覚えている投稿を使わない（AI の失敗を、古い投稿の紙面で隠さない）。
  *
  * 見出し
  * - AI が今日書いた見出し。無ければ、号外が覚えている見出し。それも無ければ、元の題（untitled に数える）。
@@ -397,7 +413,21 @@ export function buildPageModel(input: BuildPageInput): BuiltPage {
   }
   for (const item of agent.items) {
     const key = urlKey(item.url);
-    if (!key || !found.has(key)) dropped.push(`読んだページに無い URL：${item.url}`);
+    if (key && found.has(key)) continue;
+    dropped.push(`読んだページに無い URL：${item.url}`);
+    // 覚えている投稿の URL でも、今日のページに無ければ、今日 AI が選んだものとは数えない。
+    if (key) written.delete(key);
+  }
+
+  // 必ず読むページごとの、覚えている投稿。今日のページから流れて消えたものも、事実（日時と絵）ごと持っている。
+  const keptOf = (source: PageSource): CatalogItem[] =>
+    source.pinned && source.kind !== 'feed' && written.size > 0 ? (input.keptPosts?.(source.url) ?? []) : [];
+  const kept = new Map<string, CatalogItem>();
+  for (const source of sources) {
+    for (const item of keptOf(source)) {
+      const key = urlKey(item.url);
+      if (key && !kept.has(key)) kept.set(key, item);
+    }
   }
 
   /** 記事の事実。日時と絵は、どのページにあったものでもよい。絵のある方を先に使う。 */
@@ -412,7 +442,8 @@ export function buildPageModel(input: BuildPageInput): BuiltPage {
   const factsOf = (key: string): Facts => {
     const known = facts.get(key);
     if (known) return known;
-    const hits = found.get(key) ?? [];
+    const post = kept.get(key);
+    const hits = [...(found.get(key) ?? []), ...(post ? [post] : [])];
     const date = hits.map((hit) => knownDate(hit.date, now)).find(Boolean);
     const fact: Facts = {
       ...(date ? { date } : {}),
@@ -440,6 +471,14 @@ export function buildPageModel(input: BuildPageInput): BuiltPage {
       const key = urlKey(item.url);
       // 開いたページには、記事でないリンクも並ぶ。だから、AI が書いたものだけを候補にする。
       if (!key || (!feed && !written.has(key))) continue;
+      const candidates = bySection.get(section) ?? new Map<string, Candidate>();
+      if (!candidates.has(key)) candidates.set(key, { key, item, source, order, feed });
+      bySection.set(section, candidates);
+    }
+    if (feed) return;
+    for (const item of keptOf(source)) {
+      const key = urlKey(item.url);
+      if (!key) continue;
       const candidates = bySection.get(section) ?? new Map<string, Candidate>();
       if (!candidates.has(key)) candidates.set(key, { key, item, source, order, feed });
       bySection.set(section, candidates);
@@ -491,8 +530,8 @@ export function buildPageModel(input: BuildPageInput): BuiltPage {
       const { key, item, source } = candidate;
       const fact = factsOf(key);
       const today = written.get(key);
-      if (!candidate.feed) {
-        // 開いたページの記事は、今までどおり。ここに来るのは AI が書いた記事だけなので、today は必ずある。
+      // 必ず読むページの、日時のある記事は、フィードの記事と同じく捨てない。
+      if (!candidate.feed && !(source.pinned && fact.date)) {
         const url = today?.item.url ?? item.url;
         if (fact.old) {
           drop(key, `${FRESH_DAYS}日より古い：${url}`);
@@ -504,7 +543,7 @@ export function buildPageModel(input: BuildPageInput): BuiltPage {
         }
       }
 
-      const remembered = candidate.feed && !today ? input.headlines?.(source.url, key) : undefined;
+      const remembered = !today ? input.headlines?.(source.url, key) : undefined;
       const headline = today?.item.headline ?? remembered?.headline ?? text(item.title, MAX_HEADLINE);
       if (!headline) continue; // 見出しも、元の題も無い。出せない。
       const who = today ? today.item.who : remembered?.who;
