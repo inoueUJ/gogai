@@ -383,7 +383,7 @@ try {
         const heightsWith = (headline) => {
           const copy = paper.parentElement.appendChild(paper.cloneNode(true));
           for (const body of copy.querySelectorAll(".entry-body")) body.firstElementChild.textContent = headline;
-          const heights = [...copy.querySelectorAll(".paper-sec")].map((el) => Math.round(el.getBoundingClientRect().height));
+          const heights = [...copy.querySelectorAll(".paper-top, .paper-sec")].map((el) => Math.round(el.getBoundingClientRect().height));
           copy.remove();
           return heights;
         };
@@ -394,7 +394,7 @@ try {
   await page.send("Emulation.clearDeviceMetricsOverride");
   check(
     "a row is as tall with a one-letter headline as with a very long one, so the rows below stay put",
-    heights.short.length > 0 && heights.short.join() === heights.long.join(),
+    heights.short.length === 2 && heights.short.join() === heights.long.join(),
     `1字=${heights.short.join("、")}px 200字=${heights.long.join("、")}px`,
   );
 
