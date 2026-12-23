@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 
 import { catalogOf, feedToHtml, planFeeds } from './feed-plan';
-import { headlineLookup, readHeadlines, rememberHeadlines } from './headlines';
+import { headlineLookup, keptPosts, readHeadlines, rememberHeadlines } from './headlines';
 import { buildHistoryDigest, slugifyUrl } from './history-digest';
 import {
   buildPageModel,
@@ -423,12 +423,20 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
       historyOrder: memo.history,
       previous: shownDaysAgo(shown, now),
       headlines: headlineLookup(readHeadlines(headlines)),
+      keptPosts: keptPosts(readHeadlines(headlines)),
       names,
       now,
     });
     // フィードの記事を、AI が全部書いたか。missed が多い日が続くなら、渡す数（feed-plan.ts の上限）を下げる。
     if (feeds.given) {
       emit.log(`feed headlines: given ${feeds.given}, written ${feeds.written}, missed ${feeds.given - feeds.written}`);
+    }
+    // 必ず読むページ（フィードでないもの）で、AI が何件書いたか。読めた投稿の数は、mounted の行にある。
+    const writtenKeys = new Set(delivered.page.items.map((item) => urlKey(item.url)));
+    for (const source of memo.sources) {
+      if (source.kind === 'feed' || !source.pinned) continue;
+      const keys = new Set(source.items.map((item) => urlKey(item.url)));
+      emit.log(`pinned page ${source.url}: written ${[...writtenKeys].filter((key) => key && keys.has(key)).length}`);
     }
     const items = page.sections.reduce((n, s) => n + s.items.length, 0);
     // repeated は、前の日までに載せた記事が出た数。untitled は、元の題のまま出した記事の数。

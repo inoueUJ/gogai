@@ -10,6 +10,7 @@ import {
   urlKey,
   type AgentPage,
   type CatalogItem,
+  type KeptPosts,
   type KnownHeadlines,
   type PageSource,
 } from "@gogai/agent-core";
@@ -578,5 +579,47 @@ describe("a feed's articles: the agent does not choose them", () => {
     expect(buildFeed(sources, []).page.sections[0]!.name).toBe("静かなブログ");
     const named = buildPageModel({ agent: { names: { "quiet.test": "今日の名前" }, items: [] }, sources, pinned: [FEED], historyOrder: [], previous: new Map(), names: { "quiet.test": "前の名前" }, now });
     expect(named.page.sections[0]!.name).toBe("今日の名前");
+  });
+});
+
+describe("a pinned page of people's posts: the agent chooses, 号外 fills the seats left over", () => {
+  const LIST = "https://social.test/list";
+  const post = (n: number, h: number): CatalogItem => ({ url: `https://social.test/p/${n}`, date: hoursAgo(h) });
+  /** 前に AI が見出しを書いた投稿。1と2は、もうページから流れて消えている。 */
+  const KEPT = [post(1, 100), post(2, 50), post(3, 30), post(4, 28), post(5, 200)];
+  const keptPosts: KeptPosts = (url) => (url === LIST ? KEPT : []);
+  const headlines: KnownHeadlines = (url, key) =>
+    url === LIST && KEPT.some((p) => p.url === key) ? { headline: `前の${key.split("/").at(-1)}`, who: "Aさん" } : undefined;
+  const buildList = (items: AgentPage["items"], extra: Partial<PageSource> = {}, previous = new Map([[KEPT[2]!.url, 1], [KEPT[3]!.url, 1]])) =>
+    buildPageModel({
+      agent: { names: {}, items },
+      sources: [source(LIST, "social.test", [post(8, 2), post(9, 1), post(3, 30), post(7, 90)], { pinned: true, ...extra })],
+      pinned: [LIST], historyOrder: [], previous, headlines, keptPosts, now,
+    });
+  const today = [{ url: post(8, 2).url, headline: "今日の8" }, { url: post(9, 1).url, headline: "今日の9" }];
+
+  test("today's posts, then one written before but never shown, then past ones, newest first, up to the seats", () => {
+    const { page, dropped } = buildList(today);
+    expect(page.sections[0]!.items.map((e) => [e.headline, Boolean(e.past)])).toEqual([
+      ["今日の8", false], ["今日の9", false], ["前の2", false], ["前の4", true], ["前の3", true],
+    ]);
+    expect(page.sections[0]!.items[2]).toMatchObject({ url: KEPT[1]!.url, who: "Aさん", date: hoursAgo(50) });
+    expect(dropped).toEqual([]);
+    expect(page.top.map((e) => e.headline)).toEqual(["今日の8", "今日の9"]);
+  });
+
+  test("a dated post the agent wrote is not dropped for its age: it is a past one", () => {
+    const { page, dropped } = buildList([...today, { url: post(7, 90).url, headline: "古い7" }], {}, new Map(KEPT.map((p) => [p.url, 4])));
+    expect(page.sections[0]!.items.map((e) => e.headline)).toEqual(["今日の8", "今日の9", "前の4", "前の3", "前の2"]);
+    expect(dropped).toEqual([]);
+  });
+
+  test("a page the agent picked from the history is not filled", () => {
+    expect(buildList(today, { pinned: false }).page.sections[0]!.items.map((e) => e.headline)).toEqual(["今日の8", "今日の9"]);
+  });
+
+  test("when the agent wrote nothing usable, kept posts do not make a page; a kept URL that left the page does not count as written", () => {
+    expect(buildList([]).page.sections).toEqual([]);
+    expect(buildList([{ url: KEPT[0]!.url, headline: "ページに無い" }]).page.sections).toEqual([]);
   });
 });
