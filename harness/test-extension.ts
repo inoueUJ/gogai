@@ -11,6 +11,7 @@
  *   6. 保存してある紙面を、拡張機能が自分で描く（枠は使わない）。上から今日の3本、サイトごとのセクション、クイズ。
  *      リンクは http と https だけ。セクションの見出しに、サイトのアイコン（favicon の権限が本物）。クイズの答えは押すと開く。
  *   6b. 見出しが1字でも200字でも、紙面の段の高さが変わらない。だから、下の段が毎日同じ場所にある。
+ *      見出しは、単語の途中で折れない。
  *   7. 帯の検索窓が出ていて、chrome.search を呼べる（search の権限が本物）。リンクは、名前の付いたアイコン。
  *      「作り直す」は帯ではなく、紙面の上にある。
  *   8. 設定の「必ず読むページ」が、書いている途中から、読む行と読まない行を出す。
@@ -373,30 +374,54 @@ try {
     paper ? `行=${paper.rows} 薄い記事=${paper.past} 日付=${paper.pastDate} 色が違う=${paper.dimmed}` : undefined,
   );
 
-  // ---- 6b. 見出しの長さで、段の高さが変わらない -----------------------------------
+  // ---- 6b. 見出しの長さで、段の高さが変わらない。単語の途中で折れない -----------------
   // 6本の柱になる幅にする（それより狭い窓では、記事を折り返す）。紙面の写しの見出しを入れ替えて、測る。
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1470, height: 900, deviceScaleFactor: 1, mobile: false });
-  const heights = JSON.parse(
+  const layout = JSON.parse(
     await page.evaluate<string>(`
       (() => {
         const paper = document.querySelector(".paper");
-        const heightsWith = (headline) => {
+        const measure = (headline, read) => {
           const copy = paper.parentElement.appendChild(paper.cloneNode(true));
           for (const body of copy.querySelectorAll(".entry-body")) body.firstElementChild.textContent = headline;
-          const heights = [...copy.querySelectorAll(".paper-top, .paper-sec")].map((el) => Math.round(el.getBoundingClientRect().height));
+          const result = read(copy);
           copy.remove();
-          return heights;
+          return result;
         };
-        return JSON.stringify({ short: heightsWith("字"), long: heightsWith("長い見出し".repeat(40)) });
+        const heights = (copy) =>
+          [...copy.querySelectorAll(".paper-top, .paper-sec")].map((el) => Math.round(el.getBoundingClientRect().height));
+        // 2つの行にまたがった単語。どこで折れるかは字の幅で決まるので、行の頭を1字ずつずらして、いろいろな所で折らせる。
+        const brokenWords = (copy) => {
+          const headline = copy.querySelector(".paper-sec .headline");
+          const text = headline.firstChild;
+          const words = [...new Intl.Segmenter("ja", { granularity: "word" }).segment(text.data)];
+          return [0, 1, 2, 3, 4, 5, 6, 7].flatMap((indent) => {
+            headline.style.textIndent = indent + "em";
+            return words
+              .filter(({ index, segment }) => {
+                const range = document.createRange();
+                range.setStart(text, index);
+                range.setEnd(text, index + segment.length);
+                return new Set([...range.getClientRects()].map((rect) => rect.top)).size > 1;
+              })
+              .map(({ segment }) => segment);
+          });
+        };
+        return JSON.stringify({
+          short: measure("字", heights),
+          long: measure("長い見出し".repeat(40), heights),
+          broken: measure("新しいアプリが登場し、複数のエージェントを一覧できる画面が加わる", brokenWords),
+        });
       })()
     `),
-  ) as { short: number[]; long: number[] };
+  ) as { short: number[]; long: number[]; broken: string[] };
   await page.send("Emulation.clearDeviceMetricsOverride");
   check(
     "a row is as tall with a one-letter headline as with a very long one, so the rows below stay put",
-    heights.short.length === 2 && heights.short.join() === heights.long.join(),
-    `1字=${heights.short.join("、")}px 200字=${heights.long.join("、")}px`,
+    layout.short.length === 2 && layout.short.join() === layout.long.join(),
+    `1字=${layout.short.join("、")}px 200字=${layout.long.join("、")}px`,
   );
+  check("a headline breaks between words, not inside one", layout.broken.length === 0, `割れた単語=${layout.broken.join("、") || "無し"}`);
 
   // ---- 7. 帯（検索窓）と、紙面の上の「作り直す」 -----------------------------------
   // 幅の狭い窓では、帯のアイコンをしまう。画面なしの Chrome の窓は狭いので、ここだけ広い窓にして測り、すぐ戻す。

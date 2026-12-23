@@ -313,6 +313,12 @@ body {
   content: " ・ ";
   white-space: pre;
 }
+/* 見出しと問いは、単語の途中で折らない。最後の行に、1、2字だけを残さない。 */
+.headline,
+.quiz-q {
+  word-break: auto-phrase; /* 日本語の文節で折る。<html lang="ja"> が要る。 */
+  text-wrap: pretty;
+}
 /* 決めた行数で切る。行数は、今日の3本と棚で違うので、それぞれの所で決める。 */
 .headline {
   display: -webkit-box;
