@@ -5,14 +5,29 @@ import type { KVStore } from "./types";
 
 /** Models offered in Settings. The first is the default. */
 export const MODEL_CHOICES = [
-  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+  { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6" },
   { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
-  { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+  { id: "claude-opus-5-6", label: "Claude Opus 5.6" },
 ] as const;
 
 export type HomepageModel = (typeof MODEL_CHOICES)[number]["id"];
 
-export const DEFAULT_MODEL: HomepageModel = "claude-sonnet-5-5";
+export const DEFAULT_MODEL: HomepageModel = "claude-sonnet-5-6";
+
+/** 前の版で選べたモデルと、それを引き継ぐモデル。 */
+const REPLACED_MODELS: ReadonlyMap<unknown, HomepageModel> = new Map([
+  ["claude-sonnet-5-5", "claude-sonnet-5-6"],
+  ["claude-opus-5-5", "claude-opus-5-6"],
+]);
+
+/**
+ * 保存してあったモデルを、いま選べるモデルに直す。
+ * 前の版のモデルは、同じ種類の新しいモデルに読み替える（Opus を選んでいた人が、黙って Sonnet にならないように）。
+ * 何も保存されていないか、知らないモデルなら、既定に戻す。
+ */
+export function readModel(saved: unknown): HomepageModel {
+  return MODEL_CHOICES.find((m) => m.id === saved)?.id ?? REPLACED_MODELS.get(saved) ?? DEFAULT_MODEL;
+}
 
 /**
  * An agent is pinned to its model, so each model gets its own cached agent.
