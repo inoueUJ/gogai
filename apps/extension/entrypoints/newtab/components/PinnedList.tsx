@@ -36,6 +36,9 @@ import {
 
 type IconFor = (pageUrl: string) => string;
 
+/** RSS の一覧サイト。ここで URL をコピーして、「足す URL」の欄に貼る。 */
+const FEED_DIRECTORY_URL = "https://tsumami.uziuzi.dev/";
+
 /** サイトの一番上。アイコンを借りる先。フィードの URL そのものは、Chrome が絵を覚えていない。 */
 const siteHome = (url: string): string => {
   try {
@@ -408,6 +411,14 @@ export function PinnedList({
           枠を作る
         </button>
       </div>
+      {/* 別のタブで開く。同じタブで開くと、保存していない札が消える。 */}
+      <p className="pin-note">
+        RSS はこちらから選べる：
+        <a href={FEED_DIRECTORY_URL} target="_blank" rel="noopener noreferrer">
+          tsumami（RSS の一覧サイト）
+        </a>
+        。URL をコピーして、上の欄に貼る。
+      </p>
       <p id="pinned-status" role="status" className={problems.length ? "pin-note bad" : "pin-note"}>
         {problems.map(({ line, reason }) => `足せなかった行：${line}（${reason}）。`).join("")}
       </p>

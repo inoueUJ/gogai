@@ -51,6 +51,12 @@ describe("PinnedList", () => {
     expect(empty).toContain("枠を作る");
   });
 
+  test("links to the feed directory in a new tab, so unsaved rows are not lost", () => {
+    for (const drawn of [html, draw([])]) {
+      expect(drawn).toContain('<a href="https://tsumami.uziuzi.dev/" target="_blank" rel="noopener noreferrer">');
+    }
+  });
+
   test("when full, the box to add is closed", () => {
     const full = draw(Array.from({ length: MAX_PINNED_URLS }, (_, i) => url(`https://example.org/page/${i}`)));
     expect(full).toMatch(/<input[^>]*disabled=""/);
