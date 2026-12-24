@@ -1,8 +1,7 @@
 import {
   DEFAULT_BLOCKED_SITES,
-  DEFAULT_MODEL,
-  MODEL_CHOICES,
   STORAGE_KEYS as AGENT_KEYS,
+  readModel,
   readPinnedInfo,
   type HomepageModel,
   type KVStore,
@@ -89,14 +88,12 @@ export async function loadSettings(): Promise<Settings> {
     KEYS.model,
     KEYS.autoRebuild,
   ]);
-  const model = s[KEYS.model] as string | undefined;
   return {
     apiKey: (s[KEYS.apiKey] as string | undefined) ?? null,
     blockedSites: (s[KEYS.blockedSites] as string[] | undefined) ?? [...DEFAULT_BLOCKED_SITES],
     pinnedUrls: (s[KEYS.pinnedUrls] as string[] | undefined) ?? [],
     pinnedGroups: readGroups(s[KEYS.pinnedGroups]),
-    // 保存してあるモデルが、もう選べないものだったら、既定に戻す。
-    model: MODEL_CHOICES.find((m) => m.id === model)?.id ?? DEFAULT_MODEL,
+    model: readModel(s[KEYS.model]),
     autoRebuild: s[KEYS.autoRebuild] !== false,
   };
 }
